@@ -1,8 +1,6 @@
 # Hubitat MCP AI v2 — native MCP client
 
-Current code candidate: `2.0.0-alpha.211`. The MCP client now negotiates again when the server refuses its cached protocol version or session, so updating the Hubitat MCP server no longer leaves the add-on failing with HTTP 400 until it is restarted. The read-only catalog request is retried once; a tool call is never resent. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.
-
-Per-alpha history (alpha.8 to alpha.171) is in [docs/HOMEBRAIN-V2-ALPHA-HISTORY.md](../docs/HOMEBRAIN-V2-ALPHA-HISTORY.md).
+Current code candidate: `2.0.0-alpha.212`. With light auto-approval on, a single on/off command that also waits for its own switch state no longer shows an approval card (this affected the `plain` loop profile). alpha.211 renegotiates a stale MCP handshake after a server update. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.\n\nPer-alpha history (alpha.8 to alpha.171) is in [docs/HOMEBRAIN-V2-ALPHA-HISTORY.md](../docs/HOMEBRAIN-V2-ALPHA-HISTORY.md).
 
 ## Everyday use and live review
 
