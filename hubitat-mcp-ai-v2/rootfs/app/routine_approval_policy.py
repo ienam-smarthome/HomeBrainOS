@@ -182,6 +182,54 @@ def matches_original_native_write(candidate: dict, name: str, args: dict) -> boo
 MAX_BATCH_TARGETS = 8
 
 
+def gateway_leaf(name: str, args: dict) -> tuple[str, dict]:
+    """The leaf a structured call really runs: unwraps the server's ``{tool, args}`` gateway shape."""
+    if (isinstance(args, dict) and set(args) == {"tool", "args"}
+            and isinstance(args["tool"], str) and args["tool"].startswith("hub_")
+            and isinstance(args["args"], dict)):
+        return args["tool"], args["args"]
+    return name, args
+
+
+def leaf_receipts(receipts: list[dict]) -> list[dict]:
+    """Receipts re-keyed by leaf tool, so gateway and direct reads count the same."""
+    out = []
+    for row in receipts:
+        if isinstance(row, dict):
+            name, args = gateway_leaf(row.get("name"), row.get("arguments"))
+            if name != row.get("name"):
+                row = {**row, "name": name, "arguments": args}
+        out.append(row)
+    return out
+
+
+class LeafReader:
+    """Calls a leaf directly when listed, otherwise through the gateway whose schema declares it."""
+
+    def __init__(self, mcp, catalog: list[dict]):
+        self.mcp = mcp
+        self.routes: dict[str, str | None] = {}
+        for tool in catalog:
+            schema = tool.get("inputSchema") if isinstance(tool, dict) else None
+            properties = schema.get("properties") if isinstance(schema, dict) else None
+            selector = properties.get("tool") if isinstance(properties, dict) else None
+            if isinstance(selector, dict) and "args" in properties:
+                for leaf in selector.get("enum") or []:
+                    self.routes.setdefault(leaf, tool.get("name"))
+        for tool in catalog:
+            if isinstance(tool, dict):
+                self.routes[tool.get("name")] = None
+
+    def has(self, *leaves: str) -> bool:
+        return all(leaf in self.routes for leaf in leaves)
+
+    async def call(self, leaf: str, args: dict) -> dict:
+        gateway = self.routes.get(leaf)
+        if gateway is None:
+            return await self.mcp.call(leaf, args)
+        return await self.mcp.call(gateway, {"tool": leaf, "args": args})
+
+
 def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | None:
     """Structured on/off write (one device or a ``commands`` list) -> per-device candidates, else None.
 

@@ -706,6 +706,66 @@ class SingleLightWaitForTests(unittest.TestCase):
                 {"deviceId": "5001", "command": "off", **extra}, receipts), extra)
 
 
+class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
+    """The live hub exposes device tools only behind {tool, args} gateways."""
+
+    def _hub(self):
+        inner = BridgeLightHub()
+        gateways = {"hub_read_devices": ["hub_list_devices", "hub_get_device"],
+                    "hub_manage_devices": ["hub_call_device_command"]}
+
+        class GatewayHub:
+            calls = inner.calls
+
+            async def list_tools(self, refresh=False):
+                return [{"name": name, "inputSchema": {"type": "object", "properties": {
+                    "tool": {"type": "string", "enum": leaves}, "args": {"type": "object"}}}}
+                    for name, leaves in gateways.items()]
+
+            async def call(self, name, args):
+                assert args["tool"] in gateways[name], (name, args)
+                return await inner.call(args["tool"], args["args"])
+
+        return GatewayHub()
+
+    async def _run(self, command_args):
+        from test_routine_action_fastpath import ScriptedAgent
+        hub = self._hub()
+        model = ScriptedAgent([
+            tool("hub_read_devices", tool="hub_list_devices", args={"format": "summary"}),
+            tool("hub_manage_devices", tool="hub_call_device_command", args=command_args),
+            {"content": "Done."},
+        ])
+        gate = Interaction(require_native_write_approval=True, auto_approve_lights=True)
+        task = asyncio.ensure_future(model.answer(
+            "turn on the first fictional bath light", [], hub, 60,
+            before_call=gate.before_call, loop_profile="plain"))
+        for _ in range(200):
+            if task.done() or gate.pending:
+                break
+            await asyncio.sleep(0.02)
+        pending = gate.pending
+        if pending:
+            gate.decide(pending["id"], False)
+        await task
+        return hub, gate, pending
+
+    async def test_gateway_wrapped_light_command_skips_card(self):
+        hub, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "on",
+             "waitFor": {"attribute": "switch", "expectedValue": "on", "timeoutMs": 5000}})
+        self.assertIsNone(pending)
+        self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
+        self.assertEqual(sum(c[0] == "hub_call_device_command" for c in hub.calls), 1)
+
+    async def test_gateway_wrapped_dim_command_still_needs_card(self):
+        hub, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "setLevel", "parameters": [10]})
+        self.assertIsNotNone(pending)
+        self.assertFalse(gate.routine_auto_approval_used)
+        self.assertFalse(any(c[0] == "hub_call_device_command" for c in hub.calls))
+
+
 class BatchFromContextListingTests(unittest.TestCase):
     """format="context" listings carry a text summary, not device rows; labels still come from them."""
 

@@ -1,6 +1,8 @@
 # Hubitat MCP AI v2 — native MCP client
 
-Current code candidate: `2.0.0-alpha.212`. With light auto-approval on, a single on/off command that also waits for its own switch state no longer shows an approval card (this affected the `plain` loop profile). alpha.211 renegotiates a stale MCP handshake after a server update. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.\n\nPer-alpha history (alpha.8 to alpha.171) is in [docs/HOMEBRAIN-V2-ALPHA-HISTORY.md](../docs/HOMEBRAIN-V2-ALPHA-HISTORY.md).
+Current code candidate: `2.0.0-alpha.213`. Light auto-approval now works when the hub exposes device commands behind a gateway tool (`hub_manage_devices`), which alpha.212 did not cover. alpha.211 renegotiates a stale MCP handshake after a server update. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.
+
+Per-alpha history (alpha.8 to alpha.171) is in [docs/HOMEBRAIN-V2-ALPHA-HISTORY.md](../docs/HOMEBRAIN-V2-ALPHA-HISTORY.md).
 
 ## Everyday use and live review
 
