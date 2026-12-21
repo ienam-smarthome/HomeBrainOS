@@ -185,6 +185,9 @@ MAX_BATCH_TARGETS = 8
 def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | None:
     """Structured on/off write (one device or a ``commands`` list) -> per-device candidates, else None.
 
+    A single-device write may also carry empty ``parameters`` and a bounded ``waitFor`` on that
+    command's own switch state: it only reads back, so it does not change what is being approved.
+
     Reads only the call arguments and original read receipts. Any extra key, parameter, duplicate
     id, non-on/off command, or id this request never saw in a successful read fails closed.
     Labels are display/matching hints only: the per-device policy re-checks them against detail
@@ -192,8 +195,19 @@ def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | Non
     """
     if not isinstance(args, dict):
         return None
-    if set(args) == {"deviceId", "command"}:
-        items = [args]
+    if {"deviceId", "command"} <= set(args) <= {"deviceId", "command", "parameters", "waitFor"}:
+        if args.get("parameters") not in (None, []):
+            return None
+        wait = args.get("waitFor")
+        if wait is not None and (
+                not isinstance(wait, dict)
+                or set(wait) != {"attribute", "expectedValue", "timeoutMs"}
+                or wait["attribute"] != "switch"
+                or wait["expectedValue"] != args["command"]
+                or type(wait["timeoutMs"]) is not int
+                or not 0 < wait["timeoutMs"] <= 5000):
+            return None
+        items = [{"deviceId": args["deviceId"], "command": args["command"]}]
     elif (set(args) == {"commands"} and isinstance(args["commands"], list)
           and 1 <= len(args["commands"]) <= MAX_BATCH_TARGETS):
         items = args["commands"]

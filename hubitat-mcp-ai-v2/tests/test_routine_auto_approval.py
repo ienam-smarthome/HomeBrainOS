@@ -608,6 +608,27 @@ class ComponentBridgeLiveShapeTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+
+class PlainLoopSingleBridgeLightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_single_bridge_light_with_wait_skips_card_in_plain_loop(self):
+        from test_routine_action_fastpath import ScriptedAgent
+        hub = BridgeLightHub()
+        model = ScriptedAgent([
+            tool("hub_list_devices", format="summary"),
+            tool("hub_call_device_command", deviceId="6001", command="on",
+                 waitFor={"attribute": "switch", "expectedValue": "on", "timeoutMs": 5000}),
+            {"content": "Sent ON to Fictional Bath One."},
+        ])
+        gate = Interaction(require_native_write_approval=True, auto_approve_lights=True)
+        result = await asyncio.wait_for(model.answer(
+            "turn on the first fictional bath light", [], hub, 60,
+            before_call=gate.before_call, loop_profile="plain"), 10)
+        self.assertIsNone(gate.pending)
+        self.assertTrue(gate.routine_auto_approval_used, result["answer"])
+        self.assertEqual(sum(c[0] == "hub_call_device_command" for c in hub.calls), 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -653,6 +674,36 @@ class BatchLightPolicyTests(unittest.TestCase):
         self.assertIsNone(batch_light_candidates(bad, receipts))
         extra = {"commands": [{"command": "on", "deviceId": "5001"}, {"command": "on", "deviceId": "5002"}], "waitFor": {}}
         self.assertIsNone(batch_light_candidates(extra, receipts))
+
+
+class SingleLightWaitForTests(unittest.TestCase):
+    """A read-back wait on the command's own switch state must not force an approval card."""
+
+    def _receipts(self):
+        return BatchLightPolicyTests()._receipts(
+            [("5001", "Fictional Hall Lamp", ["Switch", "Light", "SwitchLevel"])])
+
+    def test_bounded_switch_wait_stays_eligible(self):
+        from routine_approval_policy import batch_light_authorization, batch_light_candidates
+        receipts = self._receipts()
+        for command in ("on", "off"):
+            args = {"deviceId": "5001", "command": command,
+                    "waitFor": {"attribute": "switch", "expectedValue": command, "timeoutMs": 5000}}
+            candidates = batch_light_candidates(args, receipts)
+            self.assertIsNotNone(candidates)
+            self.assertTrue(batch_light_authorization(candidates, receipts))
+
+    def test_any_other_wait_or_parameter_still_needs_a_card(self):
+        from routine_approval_policy import batch_light_candidates
+        receipts = self._receipts()
+        good = {"attribute": "switch", "expectedValue": "off", "timeoutMs": 5000}
+        for extra in ({"waitFor": dict(good, expectedValue="on")},
+                      {"waitFor": dict(good, attribute="level")},
+                      {"waitFor": dict(good, timeoutMs=60000)},
+                      {"waitFor": {}},
+                      {"parameters": [10]}):
+            self.assertIsNone(batch_light_candidates(
+                {"deviceId": "5001", "command": "off", **extra}, receipts), extra)
 
 
 class BatchFromContextListingTests(unittest.TestCase):
