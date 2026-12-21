@@ -131,6 +131,10 @@ def _validate_arguments(arguments: dict, schema: dict | bool) -> None:
         raise MCPContractError(f"Arguments violate the live input schema at {path} ({error.validator}); inspect inputSchema")
 
 
+class _StaleHandshake(MCPError):
+    """The server refused a request made under a previously negotiated handshake."""
+
+
 class MCPClient:
     def __init__(self, url: str, token: str = "", timeout: int = 25):
         url = (url or "").strip()
@@ -144,7 +148,7 @@ class MCPClient:
         self.url = urlunsplit((
             parts.scheme, parts.netloc, parts.path, urlencode(query), ""
         ))
-        self._protocol = "2025-03-26"
+        self._protocol = "2025-11-25"
         self._session: str | None = None
         self._id = 0
         self._initialized = False
@@ -180,6 +184,14 @@ class MCPClient:
             response = await self._client.post(self.url, json=request, headers=headers)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            # A server upgraded or restarted underneath us can refuse the cached
+            # protocol version (400) or session (404). Forget both so the next
+            # request negotiates again. The refused request is not resent here.
+            if self._initialized and exc.response.status_code in (400, 404):
+                self._initialized = False
+                self._session = None
+                self._protocol = "2025-11-25"
+                raise _StaleHandshake(f"MCP HTTP {exc.response.status_code}") from None
             raise MCPError(f"MCP HTTP {exc.response.status_code}") from None
         except httpx.TimeoutException:
             raise MCPError("MCP timed out") from None
@@ -230,7 +242,7 @@ class MCPClient:
             response = await self._post({
                 "jsonrpc": "2.0", "id": self._next(), "method": "initialize",
                 "params": {
-                    "protocolVersion": "2025-03-26",
+                    "protocolVersion": self._protocol,
                     "capabilities": {},
                     "clientInfo": {"name": "hubitat-mcp-ai-v2", "version": "2.0.0"},
                 },
@@ -247,6 +259,13 @@ class MCPClient:
                 pass
 
     async def list_tools(self, refresh: bool = False) -> list[dict]:
+        try:
+            return await self._list_tools(refresh)
+        except _StaleHandshake:
+            # Listing the catalog is read-only, so one fresh handshake is safe.
+            return await self._list_tools(True)
+
+    async def _list_tools(self, refresh: bool) -> list[dict]:
         await self.initialize()
         if refresh or not self._tools:
             tools: dict[str, dict] = {}

@@ -83,6 +83,45 @@ class ToolSafetyTests(unittest.TestCase):
                 await mcp.close()
         asyncio.run(run())
 
+    def test_server_upgrade_under_a_running_client_renegotiates(self):
+        supported = ["2025-03-26"]
+        methods = []
+        def reply(request):
+            data = json.loads(request.content)
+            methods.append(data["method"])
+            version = request.headers.get("MCP-Protocol-Version")
+            if version is not None and version not in supported:
+                return httpx.Response(400, json={"id": data.get("id"), "error": {"code": -32022}})
+            if data["method"] == "notifications/initialized":
+                return httpx.Response(202)
+            if data["method"] == "initialize":
+                result = {"protocolVersion": supported[0]}
+            elif data["method"] == "tools/list":
+                result = {"tools": [{"name": "hub_call_device_command"}]}
+            else:
+                result = {"content": []}
+            return httpx.Response(200, json={"id": data["id"], "result": result})
+        async def run():
+            mcp = MCPClient("http://192.168.1.239/mcp")
+            await mcp._client.aclose()
+            mcp._client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+            try:
+                await mcp.list_tools(refresh=True)
+                supported[0] = "2025-11-25"
+                await mcp.list_tools(refresh=True)
+                self.assertEqual(mcp._protocol, "2025-11-25")
+                # A refused tools/call is never resent; the next request recovers.
+                supported[0] = "2026-01-01"
+                methods.clear()
+                with self.assertRaises(MCPError):
+                    await mcp.call("hub_call_device_command", {})
+                self.assertEqual(methods, ["tools/call"])
+                await mcp.list_tools(refresh=True)
+                self.assertEqual(mcp._protocol, "2026-01-01")
+            finally:
+                await mcp.close()
+        asyncio.run(run())
+
     def test_repeated_catalog_cursor_is_rejected(self):
         def reply(request):
             data = json.loads(request.content)
@@ -385,8 +424,8 @@ class InteractionTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("no-store", response.headers["cache-control"])
                 self.assertEqual(response.json()["version"], runtime.app.version)
-                self.assertEqual(addon_version, "2.0.0-alpha.210")
-                self.assertEqual(response.json()["version"], "2.0.0-alpha.210")
+                self.assertEqual(addon_version, "2.0.0-alpha.211")
+                self.assertEqual(response.json()["version"], "2.0.0-alpha.211")
                 self.assertEqual(response.json()["device_monitor"]["configured"], True)
                 self.assertNotIn("access_token", response.text)
                 page = await client.get("/")
