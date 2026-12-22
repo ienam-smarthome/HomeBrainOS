@@ -27,7 +27,7 @@ from routine_post_write_readback import (
     inspect_routine_post_write_state, routine_readback_answer,
 )
 from routine_approval_policy import (
-    batch_light_answer, batch_light_authorization, batch_light_candidates,
+    LeafReader, gateway_leaf, leaf_receipts, batch_light_answer, batch_light_authorization, batch_light_candidates,
     internet_block_answer, internet_block_candidate, read_batch_light_evidence,
     read_internet_block_evidence,
 )
@@ -3228,21 +3228,24 @@ class Agent:
                                 block_for_round = internet_block_candidate(args, receipts)
                             approval_owner.offer_internet_block_authorization(
                                 args, block_for_round)
+                        leaf_name, leaf_args = gateway_leaf(name, args)
+                        reader = LeafReader(mcp, catalog)
                         if (isinstance(approval_owner, Interaction)
                                 and approval_owner.auto_approve_lights
                                 and block_for_round is None
-                                and name == "hub_call_device_command"
+                                and leaf_name == "hub_call_device_command"
                                 and not prepare_action
-                                and {"hub_get_device", "hub_list_devices"} <= native_catalog_names
+                                and reader.has("hub_get_device", "hub_list_devices")
                                 and deadline - time.monotonic() > 10):
-                            batch_targets = batch_light_candidates(args, receipts)
+                            batch_targets = batch_light_candidates(leaf_args, leaf_receipts(receipts))
                             if batch_targets:
                                 batch_reads = await read_batch_light_evidence(
-                                    mcp, batch_targets, receipts, budget_seconds=6.0)
+                                    reader, batch_targets, leaf_receipts(receipts),
+                                    budget_seconds=6.0)
                                 receipts.extend(batch_reads)
                                 if approval_owner.offer_batch_routine_authorization(
-                                        args, batch_targets, receipts):
-                                    batch_dispatch_args = deepcopy(args)
+                                        leaf_args, batch_targets, leaf_receipts(receipts)):
+                                    batch_dispatch_args = deepcopy(leaf_args)
                                     batch_dispatch_targets = batch_targets
                         approval_started = time.monotonic()
                         try:

@@ -12,7 +12,7 @@ from action_proposal_review import is_native_action_proposal
 from native_action_contract import verified_device_details, numeric_minutes, timing_kind
 from routine_approval_policy import (
     source_verified_auto_approval_class, matches_original_native_write,
-    batch_light_authorization,
+    batch_light_authorization, gateway_leaf,
 )
 
 
@@ -233,13 +233,14 @@ class Interaction:
         # name/args match. Extra/changed writes can never inherit permission.
         proof = self._routine_proof
         self._routine_proof = None
+        leaf, leaf_args = gateway_leaf(name, arguments)
         if (structured_write and not automation_write
                 and not explicit_confirmation
                 and not self.routine_auto_approval_used
                 and isinstance(proof, dict)
                 and ((proof.get("batch_args") is not None
-                      and name == "hub_call_device_command"
-                      and proof["batch_args"] == arguments)
+                      and leaf == "hub_call_device_command"
+                      and proof["batch_args"] == leaf_args)
                      or (proof.get("internet_args") is not None
                          and name == "hub_call_device_command"
                          and proof["internet_args"] == arguments)
