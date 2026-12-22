@@ -677,31 +677,31 @@ class BatchLightPolicyTests(unittest.TestCase):
 
 
 class SingleLightWaitForTests(unittest.TestCase):
-    """A read-back wait on the command's own switch state must not force an approval card."""
+    """A read-back wait changes nothing on the hub, so its shape must not force an approval card."""
 
     def _receipts(self):
         return BatchLightPolicyTests()._receipts(
             [("5001", "Fictional Hall Lamp", ["Switch", "Light", "SwitchLevel"])])
 
-    def test_bounded_switch_wait_stays_eligible(self):
+    def test_any_read_back_wait_stays_eligible(self):
         from routine_approval_policy import batch_light_authorization, batch_light_candidates
         receipts = self._receipts()
-        for command in ("on", "off"):
-            args = {"deviceId": "5001", "command": command,
-                    "waitFor": {"attribute": "switch", "expectedValue": command, "timeoutMs": 5000}}
+        base = {"attribute": "switch", "expectedValue": "off"}
+        for wait in (base, dict(base, timeoutMs=30000), dict(base, comparator="eq", pollIntervalMs=250),
+                     {"attribute": "switch", "expectedValues": ["off"]},
+                     {"attribute": "level", "expectedValue": "0"}):
+            args = {"deviceId": "5001", "command": "off", "waitFor": wait}
             candidates = batch_light_candidates(args, receipts)
-            self.assertIsNotNone(candidates)
+            self.assertIsNotNone(candidates, wait)
             self.assertTrue(batch_light_authorization(candidates, receipts))
+        for include in (True, False):
+            self.assertIsNotNone(batch_light_candidates(
+                {"deviceId": "5001", "command": "off", "includeState": include}, receipts))
 
-    def test_any_other_wait_or_parameter_still_needs_a_card(self):
+    def test_parameters_or_extra_keys_still_need_a_card(self):
         from routine_approval_policy import batch_light_candidates
         receipts = self._receipts()
-        good = {"attribute": "switch", "expectedValue": "off", "timeoutMs": 5000}
-        for extra in ({"waitFor": dict(good, expectedValue="on")},
-                      {"waitFor": dict(good, attribute="level")},
-                      {"waitFor": dict(good, timeoutMs=60000)},
-                      {"waitFor": {}},
-                      {"parameters": [10]}):
+        for extra in ({"parameters": [10]}, {"waitFor": "switch"}, {"other": 1}):
             self.assertIsNone(batch_light_candidates(
                 {"deviceId": "5001", "command": "off", **extra}, receipts), extra)
 
@@ -757,6 +757,13 @@ class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(pending)
         self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
         self.assertEqual(sum(c[0] == "hub_call_device_command" for c in hub.calls), 1)
+
+    async def test_gateway_wrapped_wait_without_timeout_skips_card(self):
+        _, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "on",
+             "waitFor": {"attribute": "switch", "expectedValue": "on"}})
+        self.assertIsNone(pending)
+        self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
 
     async def test_gateway_wrapped_dim_command_still_needs_card(self):
         hub, gate, pending = await self._run(

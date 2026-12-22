@@ -233,8 +233,9 @@ class LeafReader:
 def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | None:
     """Structured on/off write (one device or a ``commands`` list) -> per-device candidates, else None.
 
-    A single-device write may also carry empty ``parameters`` and a bounded ``waitFor`` on that
-    command's own switch state: it only reads back, so it does not change what is being approved.
+    A single-device write may also carry empty ``parameters``, a boolean ``includeState`` and any
+    ``waitFor`` object. The last two only control the state read after the command (the server
+    validates their shape), so they do not change what is being approved.
 
     Reads only the call arguments and original read receipts. Any extra key, parameter, duplicate
     id, non-on/off command, or id this request never saw in a successful read fails closed.
@@ -243,17 +244,11 @@ def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | Non
     """
     if not isinstance(args, dict):
         return None
-    if {"deviceId", "command"} <= set(args) <= {"deviceId", "command", "parameters", "waitFor"}:
+    if {"deviceId", "command"} <= set(args) <= {"deviceId", "command", "parameters", "waitFor", "includeState"}:
         if args.get("parameters") not in (None, []):
             return None
-        wait = args.get("waitFor")
-        if wait is not None and (
-                not isinstance(wait, dict)
-                or set(wait) != {"attribute", "expectedValue", "timeoutMs"}
-                or wait["attribute"] != "switch"
-                or wait["expectedValue"] != args["command"]
-                or type(wait["timeoutMs"]) is not int
-                or not 0 < wait["timeoutMs"] <= 5000):
+        if ("waitFor" in args and not isinstance(args["waitFor"], dict)
+                or "includeState" in args and type(args["includeState"]) is not bool):
             return None
         items = [{"deviceId": args["deviceId"], "command": args["command"]}]
     elif (set(args) == {"commands"} and isinstance(args["commands"], list)
