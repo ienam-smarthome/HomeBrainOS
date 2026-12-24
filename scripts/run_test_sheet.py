@@ -10,6 +10,7 @@ stops without asking anything if it does not.
 
     python scripts/run_test_sheet.py --base-url http://homeassistant.local:8789 --out sheet.json
     python scripts/run_test_sheet.py --base-url ... --profile both
+    python scripts/run_test_sheet.py --base-url ... --pack compare --pause 20 --out gemini.json
     python scripts/run_test_sheet.py --base-url ... --only 1 5 --bathroom-time 14:08
 
 --base-url is the add-on's own port (off by default; set it under the add-on's Network
@@ -18,7 +19,9 @@ settings). That port has no Home Assistant login, so switch it off again after t
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import os
 import sys
 import threading
 import time
@@ -38,6 +41,39 @@ SHEET = (
 )
 HEADERS = {"Content-Type": "application/json", "Accept": "application/json",
            "X-Homebrain-Request": "1"}
+# Read-only questions for comparing one model against another on the same home.
+COMPARE = tuple(enumerate((
+    "Which lights are on?",
+    "Is the living room light on?",
+    "Which switches are on right now?",
+    "What is the temperature in each room?",
+    "Which room is coldest?",
+    "Is the heating on, and why?",
+    "Which room is calling for heat?",
+    "Is the balcony door open?",
+    "Which doors or windows are open?",
+    "Is anyone at home?",
+    "What is the humidity in the bathroom?",
+    "Is a dehumidifier running?",
+    "How much power is the home using now?",
+    "Which batteries are low?",
+    "Which devices have gone quiet?",
+    "Which devices are offline?",
+    "Hub health and uptime",
+    "Are there any errors or warnings in the hub logs today?",
+    "What hub firmware is installed, and is an update available?",
+    "What changed in the last hour?",
+    "List the block devices",
+    "Is the Google TV blocked?",
+    "Which rules are paused or disabled?",
+    "What scheduled rules run tonight?",
+    "When was the front door last opened?",
+    "Why did the living room light last turn off?",
+    "Why did the hallway light last turn on?",
+    "When did the bathroom fan last run, and for how long?",
+    "What was the last motion detected, and where?",
+    "Has the living room balcony door been opened today?",
+), start=1))
 REQUIRED_ASK_OPTIONS = ("loop_profile", "disable_auto_approval")
 
 
@@ -114,6 +150,7 @@ def scoreboard_row(number: int, question: str, result: dict[str, Any], wall_s: f
     calls = [c for c in result.get("tool_calls") or [] if isinstance(c, dict)]
     return {
         "q": number, "profile": result.get("loop_profile"), "question": question,
+        "model": (result.get("model_route") or {}).get("model"),
         "ok": bool(result.get("success")),
         "wall_s": round(wall_s, 1), "rounds": result.get("rounds", len(metrics)),
         "native_calls": len(calls), "failed_calls": sum(1 for c in calls if c.get("success") is False),
@@ -125,11 +162,29 @@ def scoreboard_row(number: int, question: str, result: dict[str, Any], wall_s: f
     }
 
 
+def write_grades(path: str, bundle: list[dict], rows: list[dict]) -> None:
+    """One row per answer with an empty 'correct' column for the owner."""
+    with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(("q", "question", "model", "correct (y/n)", "seconds", "answer"))
+        for item, row in zip(bundle, rows):
+            answer = str(item["response"].get("answer") or "")
+            # A leading formula character would be run by a spreadsheet.
+            if answer.startswith(("=", "+", "-", "@")):
+                answer = "'" + answer
+            writer.writerow((row["q"], row["question"], row["model"] or "", "",
+                             row["wall_s"], answer))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--out", default="test-sheet-bundle.json")
     parser.add_argument("--only", nargs="*", type=int, help="question numbers to run")
+    parser.add_argument("--pack", choices=("sheet", "compare"), default="sheet",
+                        help="compare: 30 read-only questions plus a grading CSV")
+    parser.add_argument("--pause", type=float, default=0,
+                        help="seconds between questions, for free-tier rate limits")
     parser.add_argument("--bathroom-time", help="HH:MM for the causal question (question 8)")
     parser.add_argument("--profile", choices=("full", "plain", "both"),
                         help="loop profile for these requests; default is the add-on option")
@@ -148,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    questions = list(SHEET)
+    questions = list(COMPARE if args.pack == "compare" else SHEET)
     if args.bathroom_time:
         questions.append((8, f"Why did the bathroom lights come on at {args.bathroom_time}?"))
     if args.only:
@@ -159,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     bundle, rows = [], []
     for number, question in questions:
         for profile in profiles:
+            if rows and args.pause > 0:
+                time.sleep(args.pause)
             started = time.monotonic()
             result, declined = post_ask(args.base_url, question, args.timeout, profile)
             wall = time.monotonic() - started
@@ -172,6 +229,10 @@ def main(argv: list[str] | None = None) -> int:
                    "addon_version": status.get("version"), "results": bundle}, handle,
                   ensure_ascii=False, indent=1)
     print(f"bundle written to {args.out}", file=sys.stderr)
+    if args.pack == "compare":
+        grades = os.path.splitext(args.out)[0] + "-grades.csv"
+        write_grades(grades, bundle, rows)
+        print(f"grading sheet written to {grades}", file=sys.stderr)
     return 0 if all(r["ok"] for r in rows) else 1
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -68,6 +70,24 @@ class NoWrites(unittest.TestCase):
                                      fetch=fake, interval=0.001)
         self.assertEqual(posted, [{"id": "card-1", "approved": False}])
         self.assertEqual(len(declined), 1)
+
+
+class ComparePack(unittest.TestCase):
+    def test_thirty_read_only_questions(self):
+        self.assertEqual([n for n, _ in run_test_sheet.COMPARE], list(range(1, 31)))
+        writes = [q for _, q in run_test_sheet.COMPARE if q.lower().startswith(
+            ("turn ", "set ", "block ", "unblock ", "disable ", "enable ", "open ", "close "))]
+        self.assertEqual(writes, [])
+
+    def test_grading_sheet_leaves_the_mark_blank_and_defuses_formulas(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "g.csv")
+            run_test_sheet.write_grades(
+                path, [{"response": {"answer": "=1+1"}}],
+                [{"q": 1, "question": "Which lights are on?", "model": "m", "wall_s": 2.0}])
+            with open(path, encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.reader(handle))
+        self.assertEqual(rows[1], ["1", "Which lights are on?", "m", "", "2.0", "'=1+1"])
 
 
 if __name__ == "__main__":

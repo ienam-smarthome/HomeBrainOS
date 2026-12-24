@@ -1,12 +1,29 @@
 # Hubitat MCP AI v2 — native MCP client
 
-Current code candidate: `2.0.0-alpha.214`. A light on/off command no longer shows an approval card because of how its read-back wait is written (alpha.213 still did when the wait had no time limit). alpha.211 renegotiates a stale MCP handshake after a server update. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.
+Current code candidate: `2.0.0-alpha.215`. Free mode can now use OpenRouter, the Gemini API or Ollama on the home network (see *Comparing models*). In alpha.214, A light on/off command no longer shows an approval card because of how its read-back wait is written (alpha.213 still did when the wait had no time limit). alpha.211 renegotiates a stale MCP handshake after a server update. The `loop_profile` option (`full` or `plain`) from alpha.210 is described in the history file linked below.
 
 Per-alpha history (alpha.8 to alpha.171) is in [docs/HOMEBRAIN-V2-ALPHA-HISTORY.md](../docs/HOMEBRAIN-V2-ALPHA-HISTORY.md).
 
 ## Everyday use and live review
 
 Open **Ask / Chat** for normal questions. To request a receipt-backed review, click **Copy for review** after the answer and paste the private packet in your review chat, or choose **Technical details → Download PRIVATE JSON**. Check household data before sharing. Copying is browser-local and no automatic ChatGPT call or device action occurs. Historical labs remain under **Experiments (optional)**. See [live review workflow](../docs/HUBITAT-MCP-AI-V2-LIVE-REVIEW-WORKFLOW.md).
+
+
+## Comparing models
+
+Set `cloud_mode: free` and choose `cloud_free_provider`:
+
+- `openrouter` (default): `cloud_api_key` and `cloud_free_model`.
+- `gemini`: `gemini_api_key` and `gemini_model`. It is only free while the key's Google project has no billing enabled.
+- `local_ollama`: `local_ollama_url` (a home network address), `local_ollama_model` and `local_ollama_num_ctx`. Ollama must be listening on the network, and slow hardware may need a higher `model_timeout_seconds`.
+
+There is no automatic fallback between providers. To compare two, open port 8789 under the add-on's Network settings, run the command below, switch provider, restart and run it again with another `--out`. Then close the port.
+
+```
+python scripts/run_test_sheet.py --base-url http://homeassistant.local:8789 --pack compare --pause 20 --out gemini.json
+```
+
+Each run writes `<name>-grades.csv`; fill in the `correct` column. These files hold household data, so keep them out of git.
 
 
 ## Architecture and scope
