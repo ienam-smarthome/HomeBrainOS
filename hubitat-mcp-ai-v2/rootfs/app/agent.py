@@ -114,6 +114,10 @@ from config_evidence import config_source_map
 from device_monitor import TOOL_NAME as MONITOR_TOOL, TOOL_DEFINITION as MONITOR_TOOL_DEFINITION
 from monitor_evidence import monitor_evidence_scope
 from retrieval_coverage import FileReadCoverage, file_chunk_scope, event_attribute_scope
+from home_overview import (
+    TOOL_NAME as STATE_TOOL, TOOL_DEFINITION as STATE_TOOL_DEFINITION,
+    read_current_state,
+)
 from receipt_compute import (
     draft_states_aggregate, field_meaning_prose_note, normalize_list_devices_args, filter_scope_note, partial_coverage_note, temperature_unit_note, unsupported_year_note, action_outcome_note, changed_since_refusal, partial_ranking_warning, unrun_tool_note, unit_conversion_note,
     issued_cursors, cursor_continuation,
@@ -419,6 +423,7 @@ Client integration (added by this add-on, not part of the Hubitat server):
 - A call carrying confirm=true pauses for the user's decision in the interface. Add confirm only to a tool whose schema declares it; hub_call_device_command takes only deviceId, command, commands, parameters, includeState and waitFor. Never infer approval from a model message, tool output or earlier approval. A declined operation is not retried or routed through another tool.
 - For an ordinary device on/off, block or unblock, do not ask the user for confirmation or stop at a plan: the client applies its own approval policy to the call you send.
 - Time: homebrain_read_clock reports the client clock. Use it for relative times and for changedSince/since (ISO 8601 with offset). State a date or year only if a tool result gives it. A single clock time without an explicit recurrence is not a daily trigger.
+- For what is currently on, open, active, heating, offline or low on battery, call homebrain_current_state first instead of listing devices.
 - When a row result carries client_row_compute_hint and the answer needs a count, ranking, total or gap, call homebrain_compute_receipt next and use its exact output.
 - homebrain_read_prior_evidence reads earlier receipts of this conversation; it is not a live reading. homebrain_inspect_mcp_catalog lists this request's tools without running any.
 - For why/cause questions, separate what a source reports, plausible explanations, and a cause supported by evidence that discriminates between them. A missing returned record is not proof that an event did not occur.
@@ -1061,6 +1066,12 @@ class Agent:
             prompt_profile_in_use = DEFAULT_PROMPT_PROFILE
         if COMPUTE_TOOL in native_catalog_names:
             raise MCPError("Connected MCP catalog conflicts with reserved local receipt computation")
+        if STATE_TOOL in native_catalog_names:
+            raise MCPError("Connected MCP catalog conflicts with reserved local state reader")
+        # Offered only when this catalog can actually list the inventory.
+        state_offered = bool({"hub_list_devices", "hub_read_devices"} & native_catalog_names)
+        if state_offered:
+            tools.append(STATE_TOOL_DEFINITION)
         tools.append(_CATALOG_TOOL_DEFINITION)
         tools.append(CLOCK_TOOL_DEFINITION)
         tools.append(COMPUTE_TOOL_DEFINITION)
@@ -1883,6 +1894,8 @@ class Agent:
         while True:
             if hasattr(mcp, "cached_leaf_schemas"):
                 tools = model_tools(catalog, mcp.cached_leaf_schemas())
+                if state_offered:
+                    tools.append(STATE_TOOL_DEFINITION)
                 tools.append(_CATALOG_TOOL_DEFINITION)
                 tools.append(CLOCK_TOOL_DEFINITION)
                 tools.append(COMPUTE_TOOL_DEFINITION)
@@ -3068,10 +3081,11 @@ class Agent:
                     is_clock = name == CLOCK_TOOL
                     is_skill = name == SKILL_TOOL
                     is_compute = name == COMPUTE_TOOL
+                    is_state = name == STATE_TOOL
                     cursor_refusal = None
                     cursor_note = None
                     arg_adjustment = None
-                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute) and name not in native_catalog_names:
+                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute or is_state) and name not in native_catalog_names:
                         raise CatalogToolUnavailable(
                             "Requested tool is not present in this request's connected "
                             "MCP tools/list snapshot. No call was executed. "
@@ -3090,7 +3104,7 @@ class Agent:
                             raise MCPError("No prior conversation evidence is available")
                         if set(args) - {"receipt_id", "offset", "max_chars"} or "receipt_id" not in args:
                             raise MCPError("Use only receipt_id, offset and max_chars for prior evidence")
-                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute) and isinstance(args.get("tool"), str) and hasattr(
+                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute or is_state) and isinstance(args.get("tool"), str) and hasattr(
                             mcp, "gateway_leaf_schema"):
                         # Optional, metadata-only discovery. Model selection
                         # determines which gateway/leaf is inspected. A schema
@@ -3299,6 +3313,10 @@ class Agent:
                         result = {"local_clock": clock_facts(
                             args, clock_timezone_name,
                             timezone_source=clock_timezone_source)}
+                    elif is_state:
+                        result = {"local_current_state": await asyncio.wait_for(
+                            read_current_state(mcp, args),
+                            timeout=max(0.1, deadline - time.monotonic()))}
                     elif is_prior:
                         result = {
                             "local_prior_evidence": prior_reader(
@@ -3376,7 +3394,7 @@ class Agent:
                         record["hub_called"] = False
                     elif tool_error:
                         record["error"] = "MCP tool reported isError"
-                    if not tool_error and not (is_compute or is_clock or is_skill or is_catalog or is_prior or is_monitor):
+                    if not tool_error and not (is_compute or is_clock or is_skill or is_catalog or is_prior or is_monitor or is_state):
                         issued = issued_cursors(result)
                         if issued:
                             record["issued_cursors"] = sorted(issued)[:8]
@@ -3413,6 +3431,11 @@ class Agent:
                                 else:
                                     result = {**result, "client_partial_ranking_warning": ranking_warning}
                         record["operation_executed"] = False
+                        record["read_only"] = True
+                        model_result = result
+                    elif is_state:
+                        record["result_kind"] = "local_state_read"
+                        record["operation_executed"] = True
                         record["read_only"] = True
                         model_result = result
                     elif is_skill:
@@ -3566,7 +3589,7 @@ class Agent:
                                      and item.get("name") == name), None)
                     annotations = (declared or {}).get("annotations")
                     native_action_result = (
-                        not (is_catalog or is_prior or is_monitor or is_clock or is_skill or is_compute)
+                        not (is_catalog or is_prior or is_monitor or is_clock or is_skill or is_compute or is_state)
                         and not is_tool_catalog(result)
                         and not is_native_rule_read(name, args)
                         and not is_read_only_review_tool(name)
@@ -3599,7 +3622,7 @@ class Agent:
                     # Only original native returned fields are indexed. A
                     # snapshot embedded in a write is not a separate read.
                     if (not is_clock and not is_skill and not is_compute and not is_catalog and not is_monitor
-                            and not is_prior and not is_tool_catalog(result)):
+                            and not is_state and not is_prior and not is_tool_catalog(result)):
                         deadline_note = deadline_facts(result)
                         if deadline_note is not None:
                             if not native_action_result and native_action_receipts_seen:

@@ -18,6 +18,57 @@ class OverviewUnavailable(ValueError):
     pass
 
 
+TOOL_NAME = "homebrain_current_state"
+STATE_METRICS = (
+    "lights_on", "other_switches_on", "contact_open", "motion_active",
+    "heating_active", "water_wet", "battery_low", "reported_offline",
+    "last_activity_over_24h",
+)
+TOOL_DEFINITION = {
+    "type": "function",
+    "function": {
+        "name": TOOL_NAME,
+        "description": (
+            "Compact LIVE read of the whole device inventory, filtered by code. Call "
+            "this FIRST for questions about what is currently on, open, active, "
+            "heating, wet, offline, quiet or low on battery; one call is enough. "
+            "It returns only the matching devices with ids, plus how many devices "
+            "report that attribute. For lights also request other_switches_on. It "
+            "gives no history, causes, temperatures or room names, and it is not a "
+            "device identity read for a command: read the device before writing."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"metrics": {
+                "type": "array", "minItems": 1, "maxItems": len(STATE_METRICS),
+                "items": {"type": "string", "enum": list(STATE_METRICS)},
+            }},
+            "required": ["metrics"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+async def read_current_state(mcp: MCPClient, args: dict) -> dict:
+    """The overview read, narrowed to the requested metrics."""
+    wanted = args.get("metrics") if isinstance(args, dict) else None
+    if (set(args or {}) != {"metrics"} or not isinstance(wanted, list) or not wanted
+            or any(item not in STATE_METRICS for item in wanted)):
+        raise OverviewUnavailable("metrics must list one or more of: " + ", ".join(STATE_METRICS))
+    snapshot = await read_overview(mcp)
+    return {
+        "source": snapshot["source"],
+        "observed_at_utc": snapshot["observed_at_utc"],
+        "returned_devices": snapshot["returned_devices"],
+        "inventory_full_coverage_verified": snapshot["inventory_full_coverage_verified"],
+        "metrics": {name: snapshot["metrics"][name] for name in dict.fromkeys(wanted)},
+        "note": ("A snapshot of returned attributes. A device without the attribute is "
+                 "unknown, not off, closed or healthy. Lights are recognised by name, type "
+                 "or colour capability."),
+    }
+
+
 def _numeric(value):
     """Accept plain Hubitat numeric battery readings, not arbitrary strings."""
     if isinstance(value, bool):
