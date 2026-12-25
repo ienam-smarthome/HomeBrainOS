@@ -1,0 +1,116 @@
+"""Log line counts around a window. No network."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "rootfs" / "app"))
+
+from agent import Agent
+from log_window import MAX_PAGES, LogWindowUnavailable, read_log_window
+
+NOW = datetime(2026, 1, 1, 13, 0)
+ARGS = {"start": "2026-01-01 12:00", "end": "2026-01-01 12:05"}
+
+
+def row(clock, ident, name, text, level="INFO"):
+    return {"name": name, "level": level, "type": "dev",
+            "message": f"dev|{ident}|{name}|{text}", "time": f"2026-01-01 {clock}.000"}
+
+
+ROWS = [
+    row("11:57:00", 1, "Valve", "Refresh", "DEBUG"),
+    row("12:01:00", 1, "Valve", "Refresh", "DEBUG"),
+    row("12:01:01", 1, "Valve", "Sending"),
+    row("12:02:00", 2, "Watchdog", "Sent notice"),
+    row("12:07:00", 1, "Valve", "Refresh", "DEBUG"),
+]
+
+
+class FakeMCP:
+    def __init__(self, rows=ROWS, endless=False):
+        self.rows, self.endless, self.calls = rows, endless, []
+
+    async def list_tools(self, refresh=False):
+        return [{"name": "hub_read_diagnostics", "inputSchema": {
+            "type": "object", "properties": {
+                "tool": {"type": "string", "enum": ["hub_get_logs"]},
+                "args": {"type": "object"}}}}]
+
+    async def call(self, name, args):
+        self.calls.append(args)
+        query = args["args"]
+        matched = [r for r in self.rows
+                   if query["since"] < r["time"][:19] <= query["until"]]
+        offset = int(query["cursor"] or 0)
+        page = matched[offset:offset + 2]
+        if self.endless:
+            page = self.rows[:2]
+        body = {"matched": 9999 if self.endless else len(matched), "entries": page}
+        if self.endless or offset + 2 < len(matched):
+            body["nextCursor"] = str(offset + 2)
+        return {"content": [{"type": "text", "text": json.dumps(body)}]}
+
+
+def read(mcp, args=ARGS, now=NOW):
+    return asyncio.run(read_log_window(mcp, args, "Europe/London", now=now))
+
+
+class LogWindowTests(unittest.TestCase):
+    def test_counts_each_source_in_the_window_and_either_side(self):
+        result = read(FakeMCP())
+        self.assertEqual([result["windows"][k]["lines"] for k in ("before", "window", "after")],
+                         [1, 3, 1])
+        valve = result["sources"][0]
+        self.assertEqual((valve["source"], valve["before"], valve["window"], valve["after"],
+                          valve["debug_or_trace_in_window"]), ("Valve", 1, 2, 1, 1))
+        self.assertEqual(valve["first_rows_in_window"][0]["message"], "Refresh")
+        self.assertEqual(result["only_in_window"], [])
+        self.assertTrue(all(w["all_rows_read"] for w in result["windows"].values()))
+
+    def test_partial_and_unelapsed_windows_are_marked(self):
+        mcp = FakeMCP(endless=True)
+        result = read(mcp, now=datetime(2026, 1, 1, 12, 3))
+        self.assertFalse(result["windows"]["window"]["all_rows_read"])
+        self.assertFalse(result["windows"]["window"]["time_fully_elapsed"])
+        self.assertEqual(result["windows"]["after"]["lines"], 0)
+        self.assertEqual(len(mcp.calls), 2 * MAX_PAGES)
+
+    def test_bad_or_future_times_read_nothing(self):
+        mcp = FakeMCP()
+        for args in ({}, {"start": "12:00", "end": "12:05"},
+                     {"start": "2026-01-01 12:05", "end": "2026-01-01 12:00"},
+                     {"start": "2026-01-01 12:00", "end": "2026-01-01 13:00"},
+                     {"start": "2026-01-01 13:36", "end": "2026-01-01 13:38"}):
+            with self.subTest(args=args), self.assertRaises(LogWindowUnavailable):
+                read(mcp, args)
+        self.assertEqual(mcp.calls, [])
+
+    def test_agent_offers_and_records_the_read(self):
+        agent = Agent("http://model.invalid", "m", "", 30)
+        replies = [{"content": "", "tool_calls": [{"function": {
+            "name": "homebrain_log_window",
+            "arguments": {"start": "2026-01-01 12:00", "end": "2026-01-01 12:05"}}}]}]
+        offered = []
+
+        async def model_round(messages, tools, remaining):
+            offered.append([t["function"]["name"] for t in tools])
+            return replies.pop(0) if replies else {"content": "Valve wrote 2 lines."}
+
+        agent.round = model_round
+        result = asyncio.run(agent.answer(
+            "Why was it busy at noon?", [], FakeMCP(), 60, loop_profile="plain"))
+        asyncio.run(agent.close())
+        self.assertIn("homebrain_log_window", offered[0])
+        call = result["tool_calls"][0]
+        self.assertEqual((call["success"], call["result_kind"]), (True, "local_log_read"))
+        progress = result["current_read_source_progress"]
+        self.assertEqual(progress["successful_read_receipts"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
