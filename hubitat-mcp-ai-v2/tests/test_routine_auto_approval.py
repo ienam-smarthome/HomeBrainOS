@@ -724,7 +724,7 @@ class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
 
             async def call(self, name, args):
                 assert args["tool"] in gateways[name], (name, args)
-                return await inner.call(args["tool"], args["args"])
+                return await inner.call(args["tool"], args.get("args", {}))
 
         return GatewayHub()
 
@@ -780,6 +780,13 @@ class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
                             name_contains="no such device"))
         self.assertIsNotNone(pending)
         self.assertFalse(any(c[0] == "hub_call_device_command" for c in hub.calls))
+
+    async def test_gateway_list_read_without_leaf_args_skips_card(self):
+        _, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "on"},
+            first_read=tool("hub_read_devices", tool="hub_list_devices"))
+        self.assertIsNone(pending)
+        self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
 
     async def test_gateway_wrapped_dim_command_still_needs_card(self):
         hub, gate, pending = await self._run(

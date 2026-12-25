@@ -196,7 +196,11 @@ def leaf_receipts(receipts: list[dict]) -> list[dict]:
     out = []
     for row in receipts:
         if isinstance(row, dict):
-            name, args = gateway_leaf(row.get("name"), row.get("arguments"))
+            args = row.get("arguments")
+            # A gateway read with no leaf arguments (a whole-inventory listing) omits "args".
+            if isinstance(args, dict) and set(args) == {"tool"}:
+                args = {**args, "args": {}}
+            name, args = gateway_leaf(row.get("name"), args)
             if name != row.get("name"):
                 row = {**row, "name": name, "arguments": args}
         out.append(row)
