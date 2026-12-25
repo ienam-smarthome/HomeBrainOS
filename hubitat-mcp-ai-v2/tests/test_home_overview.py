@@ -151,10 +151,10 @@ class OverviewCountingTests(unittest.TestCase):
                 "battery": False, "motion": "active", "switch": "on",
             }},
         ], unfilteredTotal=3))
-        self.assertEqual(result["metrics"]["battery_low"]["count"], 0)
-        self.assertEqual(result["metrics"]["battery_low"]["devices_with_state"], 0)
+        self.assertIsNone(result["metrics"]["battery_low"]["count"])
+        self.assertEqual(result["metrics"]["battery_low"]["status"], "not_measured")
         self.assertEqual(result["metrics"]["motion_active"]["count"], 1)
-        self.assertEqual(result["metrics"]["lights_on"]["count"], 0)
+        self.assertIsNone(result["metrics"]["lights_on"]["count"])
         self.assertEqual(result["unclassified_on_switches"], 1)
         self.assertIn("stale", result["notes"][2])
 
@@ -212,10 +212,29 @@ class OverviewMCPTests(unittest.IsolatedAsyncioTestCase):
             },
         }], inventory_reply(DEVICES, unfilteredTotal=6))
         data = await read_overview(fake)
-        self.assertEqual(fake.calls, [("hub_read_devices", {
-            "tool": "hub_list_devices", "args": {},
-        })])
+        ((name, args),) = fake.calls
+        self.assertEqual((name, args["tool"]), ("hub_read_devices", "hub_list_devices"))
+        self.assertIn("healthStatus", args["args"]["attributeNames"])
         self.assertEqual(data["metrics"]["motion_active"]["count"], 2)
+
+        class RefusesAttributeNames(FakeCatalog):
+            async def call(self, name, args):
+                reply = await super().call(name, args)
+                return {"isError": True, "content": []} if args["args"] else reply
+
+        older = RefusesAttributeNames(fake.catalog, fake.response)
+        data = await read_overview(older)
+        self.assertEqual(older.calls[-1][1], {"tool": "hub_list_devices", "args": {}})
+        self.assertEqual(data["metrics"]["motion_active"]["count"], 2)
+
+    async def test_advertised_attribute_list_asks_for_health_status(self):
+        fake = FakeCatalog([{"name": "hub_list_devices", "inputSchema": {
+            "type": "object", "properties": {"attributeNames": {"type": "array"}},
+        }}], inventory_reply(DEVICES, unfilteredTotal=6))
+        await read_overview(fake)
+        ((_, args),) = fake.calls
+        self.assertIn("healthStatus", args["attributeNames"])
+        self.assertIn("operatingState", args["attributeNames"])
 
     async def test_ambiguous_or_write_catalog_never_executed(self):
         for catalog in (

@@ -30,6 +30,9 @@ _NAMED_STATES = (
     "humidity", "thermostatMode", "thermostatOperatingState", "heatingSetpoint",
     "battery", "healthStatus",
 )
+# Every attribute this module reads. The inventory's default row omits some of
+# them (healthStatus among them), so they are asked for by name.
+_INVENTORY_STATES = _NAMED_STATES + ("operatingState",)
 _TEMPERATURE_CONTEXT = ("thermostatMode", "thermostatOperatingState", "heatingSetpoint")
 MAX_NAME_MATCHES = 30
 MAX_READINGS = 120
@@ -103,7 +106,8 @@ async def read_current_state(mcp: MCPClient, args: dict) -> dict:
         result["name_matches"] = _name_matches(devices, needle.strip())
     result["note"] = (
         "A snapshot of returned attributes. A device without the attribute is "
-        "unknown, not off, closed or healthy. Lights are recognised by name, type "
+        "unknown, not off, closed or healthy. A null count means no device "
+        "reports that attribute, so it was not measured. Lights are recognised by name, type "
         "or colour capability. Readings are in the hub's own units; power_w is "
         "reported power draw.")
     return result
@@ -445,11 +449,13 @@ def summarize_device_inventory(response, *, observed_at=None):
     partial = total is None or total > len(devices) or observed != len(devices)
 
     def metric(key, count, covered, **extra):
+        # A check no device could answer is not a count of zero.
         return {
-            "count": count,
+            "count": count if covered else None,
             "devices_with_state": covered,
             "members": members[key],
             "members_omitted": max(0, count - len(members[key])),
+            **({} if covered else {"status": "not_measured"}),
             **extra,
         }
 
@@ -495,7 +501,7 @@ PAGE_SIZE = 60
 MAX_PAGES = 12
 
 
-async def _read_device_pages(mcp: MCPClient, has_format: bool):
+async def _read_device_pages(mcp: MCPClient, has_format: bool, has_attributes: bool):
     """Read the inventory in bounded pages so no response nears the hub's size cap.
 
     Only used when the live tool schema advertises limit and offset. Any failed
@@ -508,6 +514,8 @@ async def _read_device_pages(mcp: MCPClient, has_format: bool):
         args: dict = {"limit": PAGE_SIZE, "offset": len(devices)}
         if has_format:
             args["format"] = "summary"
+        if has_attributes:
+            args["attributeNames"] = list(_INVENTORY_STATES)
         body = _body(await mcp.call("hub_list_devices", args))
         rows = body["devices"]
         if declared is None:
@@ -544,9 +552,11 @@ async def _read_inventory(mcp: MCPClient):
     direct = by_name.get("hub_list_devices")
     props = ((direct or {}).get("inputSchema") or {}).get("properties")
     if direct and isinstance(props, dict) and "limit" in props and "offset" in props:
-        result = await _read_device_pages(mcp, "format" in props)
+        result = await _read_device_pages(mcp, "format" in props, "attributeNames" in props)
     elif direct:
-        result = await mcp.call("hub_list_devices", {})
+        args = ({"attributeNames": list(_INVENTORY_STATES)}
+                if isinstance(props, dict) and "attributeNames" in props else {})
+        result = await mcp.call("hub_list_devices", args)
     else:
         gateway = by_name.get("hub_read_devices")
         schema = gateway.get("inputSchema") if isinstance(gateway, dict) else None
@@ -556,7 +566,16 @@ async def _read_inventory(mcp: MCPClient):
         if not (isinstance(allowed, list) and "hub_list_devices" in allowed
                 and "args" in props):
             raise OverviewUnavailable("Connected MCP catalog does not advertise a safe device inventory read")
-        result = await mcp.call("hub_read_devices", {
-            "tool": "hub_list_devices", "args": {},
-        })
+        # The gateway does not advertise the leaf's arguments, so a server that
+        # refuses the attribute list still gets the plain read.
+        try:
+            result = await mcp.call("hub_read_devices", {
+                "tool": "hub_list_devices",
+                "args": {"attributeNames": list(_INVENTORY_STATES)},
+            })
+            _body(result)
+        except Exception:
+            result = await mcp.call("hub_read_devices", {
+                "tool": "hub_list_devices", "args": {},
+            })
     return result

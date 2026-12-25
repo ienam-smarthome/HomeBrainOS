@@ -56,7 +56,7 @@ class QuietDeviceCoverageTests(unittest.TestCase):
                     reply([{"label": "Fixture", "lastActivity": value}]),
                     observed_at=NOW)
                 m = result["metrics"]["last_activity_over_24h"]
-                self.assertEqual(m["count"], 0)
+                self.assertIsNone(m["count"])
                 self.assertEqual(m["devices_with_state"], 0)
         with self.assertRaises(ValueError):
             summarize_device_inventory(reply([]), observed_at=datetime(2030, 7, 1))
