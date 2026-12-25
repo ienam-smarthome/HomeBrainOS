@@ -76,6 +76,9 @@ class CurrentStateTests(unittest.TestCase):
                 self.assertEqual((call["success"], call["result_kind"]),
                                  (True, "local_state_read"))
                 self.assertIn("Hall Light", result["answer"])
+                progress = result["current_read_source_progress"]
+                self.assertEqual((progress["read_attempts"],
+                                  progress["successful_read_receipts"]), (1, 1))
                 self.assertEqual(result["current_state_source_status"],
                                  "read_only_receipt_present")
 
