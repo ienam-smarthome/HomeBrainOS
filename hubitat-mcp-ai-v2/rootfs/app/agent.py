@@ -119,8 +119,7 @@ from home_overview import (
     read_current_state,
 )
 from log_window import (
-    TOOL_NAME as LOG_TOOL, TOOL_DEFINITION as LOG_TOOL_DEFINITION,
-    read_log_window,
+    LOG_TOOL_NAMES, LOG_TOOL_DEFINITIONS, read_log_tool,
 )
 from receipt_compute import (
     draft_states_aggregate, field_meaning_prose_note, normalize_list_devices_args, filter_scope_note, partial_coverage_note, temperature_unit_note, unsupported_year_note, action_outcome_note, changed_since_refusal, partial_ranking_warning, unrun_tool_note, unit_conversion_note,
@@ -428,6 +427,7 @@ Client integration (added by this add-on, not part of the Hubitat server):
 - For an ordinary device on/off, block or unblock, do not ask the user for confirmation or stop at a plan: the client applies its own approval policy to the call you send.
 - Time: homebrain_read_clock reports the client clock. Use it for relative times and for changedSince/since (ISO 8601 with offset). State a date or year only if a tool result gives it. A single clock time without an explicit recurrence is not a daily trigger.
 - For what is currently on, open, active, heating, offline or low on battery, call homebrain_current_state first instead of listing devices.
+- To check the logs for errors, warnings or problems, call homebrain_log_health first. Say which levels and period it read, give each problem its last time, and do not call a message that stopped appearing current.
 - For how much activity, noise or traffic there was around a time, call homebrain_log_window first instead of reading raw log rows. It also lists notifications sent around that time: if one matches the question, lead with its wording and sender, and say its time is when it was sent, not necessarily when the event began. Its counts are log lines, not radio traffic: do not say traffic was high, normal or absent unless a source measures it, and do not name a source as the cause when it writes as much before and after.
 - When a row result carries client_row_compute_hint and the answer needs a count, ranking, total or gap, call homebrain_compute_receipt next and use its exact output.
 - homebrain_read_prior_evidence reads earlier receipts of this conversation; it is not a live reading. homebrain_inspect_mcp_catalog lists this request's tools without running any.
@@ -1127,11 +1127,11 @@ class Agent:
         state_offered = bool({"hub_list_devices", "hub_read_devices"} & native_catalog_names)
         if state_offered:
             tools.append(STATE_TOOL_DEFINITION)
-        if LOG_TOOL in native_catalog_names:
+        if LOG_TOOL_NAMES & native_catalog_names:
             raise MCPError("Connected MCP catalog conflicts with reserved local log reader")
         log_offered = bool({"hub_get_logs", "hub_read_diagnostics"} & native_catalog_names)
         if log_offered:
-            tools.append(LOG_TOOL_DEFINITION)
+            tools.extend(LOG_TOOL_DEFINITIONS)
         tools.append(_CATALOG_TOOL_DEFINITION)
         tools.append(CLOCK_TOOL_DEFINITION)
         tools.append(COMPUTE_TOOL_DEFINITION)
@@ -1960,7 +1960,7 @@ class Agent:
                 if state_offered:
                     tools.append(STATE_TOOL_DEFINITION)
                 if log_offered:
-                    tools.append(LOG_TOOL_DEFINITION)
+                    tools.extend(LOG_TOOL_DEFINITIONS)
                 tools.append(_CATALOG_TOOL_DEFINITION)
                 tools.append(CLOCK_TOOL_DEFINITION)
                 tools.append(COMPUTE_TOOL_DEFINITION)
@@ -3151,7 +3151,7 @@ class Agent:
                     is_skill = name == SKILL_TOOL
                     is_compute = name == COMPUTE_TOOL
                     is_state = name == STATE_TOOL
-                    is_log = name == LOG_TOOL
+                    is_log = name in LOG_TOOL_NAMES
                     cursor_refusal = None
                     cursor_note = None
                     arg_adjustment = None
@@ -3403,7 +3403,7 @@ class Agent:
                             timeout=max(0.1, deadline - time.monotonic()))}
                     elif is_log:
                         result = {"local_log_window": await asyncio.wait_for(
-                            read_log_window(mcp, args, clock_timezone_name),
+                            read_log_tool(name, mcp, args, clock_timezone_name),
                             timeout=max(0.1, deadline - time.monotonic()))}
                     elif is_prior:
                         result = {
