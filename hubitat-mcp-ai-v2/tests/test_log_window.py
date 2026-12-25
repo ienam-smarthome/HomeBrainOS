@@ -61,6 +61,31 @@ class FakeMCP:
         return {"content": [{"type": "text", "text": json.dumps(body)}]}
 
 
+class NotifyingMCP(FakeMCP):
+    def __init__(self, events, filtered=True):
+        super().__init__()
+        self.events, self.filtered, self.device_calls = events, filtered, []
+
+    async def list_tools(self, refresh=False):
+        return await super().list_tools() + [{"name": "hub_read_devices", "inputSchema": {
+            "type": "object", "properties": {
+                "tool": {"type": "string",
+                         "enum": ["hub_list_devices", "hub_list_device_events"]},
+                "args": {"type": "object"}}}}]
+
+    async def call(self, name, args):
+        if name != "hub_read_devices":
+            return await super().call(name, args)
+        self.device_calls.append(args)
+        if args["tool"] == "hub_list_devices":
+            body = {"devices": [{"id": "9", "label": "Push"}]}
+            if self.filtered:
+                body["capabilityFilter"] = "Notification"
+        else:
+            body = {"events": self.events}
+        return {"content": [{"type": "text", "text": json.dumps(body)}]}
+
+
 def read(mcp, args=ARGS, now=NOW):
     return asyncio.run(read_log_window(mcp, args, "Europe/London", now=now))
 
@@ -110,6 +135,25 @@ class LogWindowTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(LogWindowUnavailable):
                 read(mcp, args)
         self.assertEqual(mcp.calls, [])
+
+    def test_lists_notifications_over_all_three_windows(self):
+        mcp = NotifyingMCP([{
+            "date": "2026-01-01T12:07:02.170+0000", "value": "Alert:\nHigh traffic.",
+            "producedBy": {"name": "Watchdog <span style='x'>idle</span>"}}])
+        found = read(mcp)["notifications"]
+        self.assertEqual(found["sent"], [{
+            "time": "2026-01-01 12:07:02", "to": "Push", "sent_by": "Watchdog idle",
+            "text": "Alert: High traffic."}])
+        self.assertTrue(found["checked"] and found["all_read"])
+        query = mcp.device_calls[1]["args"]
+        self.assertEqual((query["since"], query["until"]),
+                         ("2026-01-01T11:55:00+00:00", "2026-01-01T12:10:00+00:00"))
+
+    def test_unreadable_notifications_keep_the_counts(self):
+        for mcp in (FakeMCP(), NotifyingMCP([], filtered=False)):
+            result = read(mcp)
+            self.assertFalse(result["notifications"]["checked"])
+            self.assertEqual(result["windows"]["window"]["lines"], 3)
 
     def test_agent_offers_and_records_the_read(self):
         agent = Agent("http://model.invalid", "m", "", 30)
