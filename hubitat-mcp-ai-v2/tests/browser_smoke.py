@@ -431,6 +431,13 @@ with sync_playwright() as p:
   assert requests[-1]["question"]=="How is the hallway temperature?"
   assert page.locator("#question").input_value()==requests[-1]["question"]
   assert page.locator("#speak").get_attribute("aria-pressed")=="false"
+  # Asking with the Ask button releases a microphone that is still listening.
+  page.locator("#speak").click()
+  page.locator("#question").fill("Typed while listening")
+  page.locator("#send").click()
+  page.wait_for_function("!activeRequest && technicalDetails?.question==='Typed while listening'")
+  assert page.locator("#speak").get_attribute("aria-pressed")=="false"
+  assert page.evaluate("window.__recognizers.at(-1).continuous") is False
   # A tap-to-send with no new transcript cannot invent a question.
   before_cancel=len(requests)
   page.locator("#question").fill("")

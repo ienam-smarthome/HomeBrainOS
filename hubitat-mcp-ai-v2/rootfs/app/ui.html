@@ -679,7 +679,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,summary:focus-vi
 
 </main>
 <script>
-const UI_VERSION="2.0.0-alpha.224";
+const UI_VERSION="2.0.0-alpha.225";
 const byId=id=>document.getElementById(id);
 let messages=[], payload=null, visual=null, hoverX=null, activeRequest=null, pendingApproval=null;
 let activeAskController=null, askGeneration=0;
@@ -1465,6 +1465,8 @@ async function cancelCurrentAsk(){
 }
 async function submitAsk(preparingAction=false){
  let q=byId('question').value.trim();if(!q)return;
+ // Asking by button or Enter must not leave the microphone listening.
+ if(activeRecognition){stopVoice();voiceMessage('Microphone off.');}
  const token=++askGeneration;
  let prepareAction=preparingAction===true;
  if(lastUnpreparedQuestion&&/^(?:proceed|yes|confirm|go ahead|do it)$/i.test(q)){
@@ -1553,7 +1555,7 @@ function toggleAutoRead(enabled){
  if(!readAnswers)stopAudio();
  voiceMessage(readAnswers?'Replies will be read aloud when playback is allowed.':'Read-aloud is off; you can still select Read answer.');
 }
-let voiceSendOnStop=false,voiceTranscript='',voicePointerStart=0;
+let voiceSendOnStop=false,voiceTranscript='',voicePointerStart=0,voiceEndedWhileHeld=false;
 function stopVoice(send=false){
  const previous=activeRecognition;
  if(!previous)return;
@@ -1573,9 +1575,10 @@ function startVoice(){
  if(!Recognition){
   voiceMessage('Voice unavailable in this browser. Try Chrome or Edge or type a question.');return;
  }
- const recognition=new Recognition();voiceTranscript='';voiceSendOnStop=false;
+ const recognition=new Recognition();voiceTranscript='';voiceSendOnStop=false;voiceEndedWhileHeld=false;
  activeRecognition=recognition;
- recognition.lang='en-GB';recognition.continuous=true;
+ // Not continuous: the browser releases the microphone once the command is spoken.
+ recognition.lang='en-GB';recognition.continuous=false;
  recognition.interimResults=true;recognition.maxAlternatives=1;
  recognition.onresult=event=>{
   if(activeRecognition!==recognition)return;
@@ -1593,6 +1596,7 @@ function startVoice(){
  recognition.onend=()=>{
   if(activeRecognition!==recognition)return;
   const shouldSend=voiceSendOnStop;
+  voiceEndedWhileHeld=!shouldSend&&!!voicePointerStart&&!!voiceTranscript;
   activeRecognition=null;voiceSendOnStop=false;
   byId('speak').textContent='🎤';byId('speak').classList.remove('listening');
   byId('speak').setAttribute('aria-pressed','false');
@@ -1606,7 +1610,7 @@ function startVoice(){
  try{
   recognition.start();byId('speak').textContent='■';
   byId('speak').classList.add('listening');byId('speak').setAttribute('aria-pressed','true');
-  voiceMessage('Listening… tap again to send; hold and release to send.');
+  voiceMessage('Listening… stops when you finish. Tap to send now, or hold and release to send.');
  }catch(error){stopVoice();voiceMessage('Unable to start voice: '+(error.message||error));}
 }
 function spokenAnswerText(value){
@@ -1708,6 +1712,8 @@ const releaseVoice=()=>{
  if(!voicePointerStart)return;
  const duration=Date.now()-voicePointerStart;voicePointerStart=0;
  if(duration>400&&activeRecognition)stopVoice(true);
+ else if(duration>400&&voiceEndedWhileHeld)void submitAsk();
+ voiceEndedWhileHeld=false;
 };
 micButton.addEventListener('pointerup',releaseVoice);
 micButton.addEventListener('pointercancel',releaseVoice);
