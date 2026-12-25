@@ -22,8 +22,17 @@ TOOL_NAME = "homebrain_current_state"
 STATE_METRICS = (
     "lights_on", "other_switches_on", "contact_open", "motion_active",
     "heating_active", "water_wet", "battery_low", "reported_offline",
-    "last_activity_over_24h",
+    "last_activity_over_24h", "temperatures", "power_draw",
 )
+# Attributes returned for a device found by name or listed by temperature.
+_NAMED_STATES = (
+    "switch", "power", "level", "contact", "motion", "water", "temperature",
+    "humidity", "thermostatMode", "thermostatOperatingState", "heatingSetpoint",
+    "battery", "healthStatus",
+)
+_TEMPERATURE_CONTEXT = ("thermostatMode", "thermostatOperatingState", "heatingSetpoint")
+MAX_NAME_MATCHES = 30
+MAX_READINGS = 120
 TOOL_DEFINITION = {
     "type": "function",
     "function": {
@@ -31,21 +40,30 @@ TOOL_DEFINITION = {
         "description": (
             "Compact LIVE read of the whole device inventory, filtered by code. Call "
             "this FIRST for questions about what is currently on, open, active, "
-            "heating, wet, offline, quiet or low on battery; one call is enough. "
-            "It returns only the matching devices with ids, plus how many devices "
-            "report that attribute. Request only the metrics the question needs: "
-            "other_switches_on is a long list, for questions about switches, plugs "
-            "or everything that is on. It "
-            "gives no history, causes, temperatures or room names, and it is not a "
-            "device identity read for a command: read the device before writing."
+            "heating, wet, offline, quiet or low on battery, for temperatures, and "
+            "to find a device by name with its readings; one call is enough. Give "
+            "metrics, name_contains, or both. It returns only the matching devices "
+            "with ids, plus how many devices report that attribute. Request only "
+            "what the question needs: other_switches_on is a long list, for "
+            "questions about switches, plugs or everything that is on. temperatures "
+            "lists each temperature reading with room and any thermostat mode, "
+            "state and setpoint. power_draw lists devices reporting power above "
+            "zero; a switch that is on with power_w 0 is not drawing power. It gives "
+            "no history or causes, and it is not a device identity read for a "
+            "command: read the device before writing."
         ),
         "parameters": {
             "type": "object",
-            "properties": {"metrics": {
-                "type": "array", "minItems": 1, "maxItems": len(STATE_METRICS),
-                "items": {"type": "string", "enum": list(STATE_METRICS)},
-            }},
-            "required": ["metrics"],
+            "properties": {
+                "metrics": {
+                    "type": "array", "minItems": 1, "maxItems": len(STATE_METRICS),
+                    "items": {"type": "string", "enum": list(STATE_METRICS)},
+                },
+                "name_contains": {
+                    "type": "string", "minLength": 2, "maxLength": 60,
+                    "description": "Part of a device name, any letter case.",
+                },
+            },
             "additionalProperties": False,
         },
     },
@@ -53,22 +71,124 @@ TOOL_DEFINITION = {
 
 
 async def read_current_state(mcp: MCPClient, args: dict) -> dict:
-    """The overview read, narrowed to the requested metrics."""
-    wanted = args.get("metrics") if isinstance(args, dict) else None
-    if (set(args or {}) != {"metrics"} or not isinstance(wanted, list) or not wanted
-            or any(item not in STATE_METRICS for item in wanted)):
-        raise OverviewUnavailable("metrics must list one or more of: " + ", ".join(STATE_METRICS))
-    snapshot = await read_overview(mcp)
-    return {
+    """One inventory read, narrowed to the requested metrics and/or name."""
+    args = args if isinstance(args, dict) else {}
+    wanted = args.get("metrics", [])
+    needle = args.get("name_contains", "")
+    if (not set(args) <= {"metrics", "name_contains"} or not args
+            or not isinstance(wanted, list)
+            or ("metrics" in args and not wanted)
+            or any(item not in STATE_METRICS for item in wanted)
+            or not isinstance(needle, str)
+            or ("name_contains" in args and not 2 <= len(needle.strip()) <= 60)):
+        raise OverviewUnavailable(
+            "give name_contains (2 to 60 characters) and/or metrics listing one or "
+            "more of: " + ", ".join(STATE_METRICS))
+    inventory = await _read_inventory(mcp)
+    snapshot = summarize_device_inventory(inventory)
+    devices = [item for item in _body(inventory)["devices"] if isinstance(item, dict)]
+    result = {
         "source": snapshot["source"],
         "observed_at_utc": snapshot["observed_at_utc"],
         "returned_devices": snapshot["returned_devices"],
         "inventory_full_coverage_verified": snapshot["inventory_full_coverage_verified"],
-        "metrics": {name: snapshot["metrics"][name] for name in dict.fromkeys(wanted)},
-        "note": ("A snapshot of returned attributes. A device without the attribute is "
-                 "unknown, not off, closed or healthy. Lights are recognised by name, type "
-                 "or colour capability."),
     }
+    if wanted:
+        extra = {"temperatures": _temperatures(devices), "power_draw": _power_draw(devices)}
+        metrics = {name: extra.get(name) or snapshot["metrics"][name]
+                   for name in dict.fromkeys(wanted)}
+        _add_power(metrics, devices)
+        result["metrics"] = metrics
+    if needle:
+        result["name_matches"] = _name_matches(devices, needle.strip())
+    result["note"] = (
+        "A snapshot of returned attributes. A device without the attribute is "
+        "unknown, not off, closed or healthy. Lights are recognised by name, type "
+        "or colour capability. Readings are in the hub's own units; power_w is "
+        "reported power draw.")
+    return result
+
+
+def _reading(value):
+    """A finite signed number from a native attribute, else unknown."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _room(device):
+    value = device.get("room")
+    return {"room": " ".join(value.split())[:60]} if isinstance(value, str) and value.strip() else {}
+
+
+def _device_states(device, keys):
+    states = _states(device)
+    return {key: states[key] if not isinstance(states[key], str) else states[key][:40]
+            for key in keys
+            if isinstance(states.get(key), (str, int, float))}
+
+
+def _listing(members, count, covered, **extra):
+    return {"count": count, "devices_with_state": covered, "members": members,
+            "members_omitted": count - len(members), **extra}
+
+
+def _temperatures(devices):
+    members = []
+    for device in devices:
+        value = _reading(_states(device).get("temperature"))
+        if value is not None:
+            members.append(_member(device, _safe_label(device), temperature=value,
+                                   **_room(device),
+                                   **_device_states(device, _TEMPERATURE_CONTEXT)))
+    members.sort(key=lambda item: (item.get("room", "").casefold(), item["name"].casefold()))
+    return _listing(members[:MAX_READINGS], len(members), len(members))
+
+
+def _power_draw(devices):
+    covered, members = 0, []
+    for device in devices:
+        value = _reading(_states(device).get("power"))
+        if value is None:
+            continue
+        covered += 1
+        if value > 0:
+            members.append(_member(device, _safe_label(device), power_w=value,
+                                   **_room(device),
+                                   **_device_states(device, ("switch",))))
+    members.sort(key=lambda item: (-item["power_w"], item["name"].casefold()))
+    return _listing(members[:MAX_READINGS], len(members), covered)
+
+
+def _add_power(metrics, devices):
+    """Show reported draw beside ON loads, so ON is not mistaken for running."""
+    power = {str(device["id"])[:20]: _reading(_states(device).get("power"))
+             for device in devices if device.get("id") is not None}
+    for key in ("lights_on", "other_switches_on"):
+        for item in metrics.get(key, {}).get("members", []):
+            value = power.get(item.get("id"))
+            if value is not None:
+                item["power_w"] = value
+
+
+def _name_matches(devices, needle):
+    wanted = needle.casefold()
+    members = [
+        _member(device, _safe_label(device), **_room(device),
+                states=_device_states(device, _NAMED_STATES))
+        for device in devices
+        if any(wanted in value.casefold()
+               for value in (device.get("label"), device.get("name"))
+               if isinstance(value, str))
+    ]
+    members.sort(key=lambda item: item["name"].casefold())
+    return {"searched": needle, "count": len(members),
+            "members": members[:MAX_NAME_MATCHES],
+            "members_omitted": max(0, len(members) - MAX_NAME_MATCHES)}
 
 
 def _numeric(value):
@@ -409,10 +529,15 @@ async def _read_device_pages(mcp: MCPClient, has_format: bool):
 
 
 async def read_overview(mcp: MCPClient):
+    """The bounded snapshot of the whole inventory. No model is involved."""
+    return summarize_device_inventory(await _read_inventory(mcp))
+
+
+async def _read_inventory(mcp: MCPClient):
     """Select only the exact advertised read-only inventory tool.
 
     If the upstream catalog changes, stop instead of guessing a write-capable
-    method or invoking a dissimilar tool. No model is involved.
+    method or invoking a dissimilar tool.
     """
     catalog = await mcp.list_tools()
     by_name = {x["name"]: x for x in catalog if isinstance(x, dict) and isinstance(x.get("name"), str)}
@@ -434,4 +559,4 @@ async def read_overview(mcp: MCPClient):
         result = await mcp.call("hub_read_devices", {
             "tool": "hub_list_devices", "args": {},
         })
-    return summarize_device_inventory(result)
+    return result
