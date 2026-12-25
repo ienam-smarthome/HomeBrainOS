@@ -679,7 +679,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,summary:focus-vi
 
 </main>
 <script>
-const UI_VERSION="2.0.0-alpha.214";
+const UI_VERSION="2.0.0-alpha.215";
 const byId=id=>document.getElementById(id);
 let messages=[], payload=null, visual=null, hoverX=null, activeRequest=null, pendingApproval=null;
 let activeAskController=null, askGeneration=0;
@@ -692,6 +692,7 @@ let cachedHealthOverview=null,cachedRuntimeStatus=null;
 function tab(which){if(!['ask','systemHealth','diagnostics'].includes(which))return;for(const id of ['ask','systemHealth','diagnostics']){byId(id).classList.toggle('active',id===which);byId(id+'Tab').classList.toggle('active',id===which)}networkAuto(which==='systemHealth');if(which==='systemHealth'){renderSystemHealth(cachedHealthOverview);renderRuntimeHealth(cachedRuntimeStatus);}if(which==='diagnostics')refreshDiagnostics();}
 async function readJson(url, init){const r=await fetch(url,{...init,cache:'no-store'});const d=await r.json();if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));return d;}
 
+function providerName(p){return ({ollama:'Ollama Cloud',gemini:'Gemini',local_ollama:'Local Ollama'})[p]||'OpenRouter'}
 async function testCloudToolCalling(){
  const button=byId('cloudProbeRun'),status=byId('cloudProbeStatus');
  button.disabled=true;
@@ -701,7 +702,7 @@ async function testCloudToolCalling(){
    method:'POST',headers:{'X-Homebrain-Request':'1'}
   });
   status.textContent=(d.tool_call_test_passed?'✓ Tool request correctly selected':'⚠ No valid tool request returned')
-   +' · '+(d.provider==='ollama'?'Ollama Cloud':'OpenRouter')+' · '+(d.mode||'unknown')+' · '+(d.model||'unknown')
+   +' · '+providerName(d.provider)+' · '+(d.mode||'unknown')+' · '+(d.model||'unknown')
    +' · '+(Number(d.elapsed_ms||0)/1000).toFixed(1)+'s'
    +' · No Hubitat tools executed';
  }catch(e){status.textContent='Cloud tool test failed: '+String(e.message)}
@@ -733,11 +734,11 @@ async function loadStatus(){
   byId('state').textContent=d.configured?'Configured · '+d.version:'Setup required · '+d.version;
   const route=d.model_routing||{};
   const mode=route.mode==='paid'?'paid (explicitly enabled)':'free';
-  const selectedProvider=route.primary==='ollama'?'Ollama Cloud':'OpenRouter';
+  const selectedProvider=providerName(route.primary);
   const lastRoute=route.last_attempt?.provider;
-  const last=(lastRoute==='openrouter'||lastRoute==='ollama')
-    ?' · Last inference: '+(lastRoute==='ollama'?'Ollama Cloud':'OpenRouter')+' attempted':'';
-  byId('statusMeta').textContent='Version: '+d.version+' · Cloud: '+selectedProvider+' '+mode
+  const last=(lastRoute&&lastRoute!=='not_used')
+    ?' · Last inference: '+providerName(lastRoute)+' attempted':'';
+  byId('statusMeta').textContent='Version: '+d.version+' · Provider: '+selectedProvider+' '+mode
    +' · Model: '+(d.model||'unknown')+last
    +' · MCP: '+(d.configured?'configured (connection not independently probed)':'not ready')
    +' · Hub: '+(d.hub||'name unavailable from status source')
@@ -1332,9 +1333,11 @@ function showResult(question,answer,response,clientMs,error=null,requestId=activ
  if(response&&!unprepared)byId('requestSummary').textContent+=' '+calls.length+' tool attempts'+(failed?' · '+failed+' unsuccessful':'')+'.';
  if(response?.current_state_source_status==='no_source_read_receipt')
    byId('requestSummary').textContent+=' Current-state answer unverified: no successful device read receipt.';
+ if(response?.model_route?.provider==='local')
+   byId('requestSummary').textContent+=' Model: Local Ollama · the question and native evidence went to the model on your home network.';
  if(response?.model_route?.provider==='cloud')
    byId('requestSummary').textContent+=' Model: '
-    +(response.model_route.attempted_provider==='ollama'?'Ollama Cloud':'OpenRouter')
+    +providerName(response.model_route.attempted_provider)
     +' '+(response.model_route.mode||'cloud')
     +' · private question and native evidence were sent to the selected cloud provider.';
  if(response?.success===false&&Array.isArray(response?.executed_writes)&&response.executed_writes.length){

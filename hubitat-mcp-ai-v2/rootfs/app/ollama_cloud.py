@@ -34,6 +34,8 @@ class OllamaCloudChat:
     """Native Ollama Cloud chat transport, paid and explicitly authorised."""
 
     ENDPOINT = "https://ollama.com/api/chat"
+    LABEL = "Ollama Cloud"
+    OPTIONS: dict[str, Any] = {}
 
     def __init__(self, *, model: str, api_key: str, paid_consent: bool,
                  timeout: int):
@@ -70,6 +72,7 @@ class OllamaCloudChat:
                         "messages": messages,
                         **({"tools": tools} if tools else {}),
                         "stream": False,
+                        **({"options": self.OPTIONS} if self.OPTIONS else {}),
                     },
                 ),
                 timeout=min(float(self.timeout), float(remaining)),
@@ -78,14 +81,14 @@ class OllamaCloudChat:
         except httpx.HTTPStatusError as exc:
             # The provider's body can contain private home data.
             raise RuntimeError(
-                f"Ollama Cloud model request returned HTTP {exc.response.status_code}"
+                f"{self.LABEL} model request returned HTTP {exc.response.status_code}"
             ) from None
         except (asyncio.TimeoutError, httpx.TimeoutException):
-            raise RuntimeError("Ollama Cloud model request timed out") from None
+            raise RuntimeError(f"{self.LABEL} model request timed out") from None
         except httpx.RequestError:
-            raise RuntimeError("Could not contact Ollama Cloud") from None
+            raise RuntimeError(f"Could not contact {self.LABEL}") from None
         except ValueError:
-            raise RuntimeError("Ollama Cloud conversation format invalid") from None
+            raise RuntimeError(f"{self.LABEL} conversation format invalid") from None
 
         try:
             body = response.json()
@@ -129,4 +132,28 @@ class OllamaCloudChat:
             return {"content": content, "tool_calls": normalized,
                     "_inference_metrics": metrics}
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
-            raise RuntimeError("Ollama Cloud returned an invalid model response") from None
+            raise RuntimeError(f"{self.LABEL} returned an invalid model response") from None
+
+
+class LocalOllamaChat(OllamaCloudChat):
+    """The same native chat protocol against Ollama on the home network.
+
+    The caller validates the address. No API key is sent.
+    """
+    LABEL = "local Ollama"
+
+    def __init__(self, *, url: str, model: str, num_ctx: int, timeout: int):
+        self.model = ollama_cloud_model_name(model)
+        if self.model.endswith("-cloud") or self.model.endswith(":cloud"):
+            raise ValueError("Local Ollama needs a downloaded model, not a cloud one")
+        self.ENDPOINT = url + "/api/chat"
+        # Ollama's default context is too small for tool schemas and receipts.
+        self.OPTIONS = {"num_ctx": max(4096, min(131072, int(num_ctx)))}
+        self.mode = "free"
+        self.timeout = max(10, int(timeout))
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(float(self.timeout), connect=5.0),
+            follow_redirects=False,
+            trust_env=False,
+            headers={"Content-Type": "application/json"},
+        )

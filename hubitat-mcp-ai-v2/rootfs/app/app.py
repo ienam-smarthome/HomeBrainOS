@@ -48,6 +48,12 @@ DEFAULTS: dict[str, Any] = {
     "hubitat_mcp_token": "",
     "network_router_host": "",
     "cloud_mode": "free",
+    "cloud_free_provider": "openrouter",
+    "gemini_model": "gemini-3.5-flash-lite",
+    "gemini_api_key": "",
+    "local_ollama_url": "",
+    "local_ollama_model": "qwen3.5:9b",
+    "local_ollama_num_ctx": 32768,
     "cloud_free_model": "openrouter/free",
     "cloud_paid_provider": "openrouter",
     "cloud_paid_model": "google/gemini-3.1-flash-lite",
@@ -170,6 +176,12 @@ async def lifecycle(app: FastAPI):
             paid_consent=options["cloud_paid_consent"],
             api_key=str(options["cloud_api_key"]),
             ollama_api_key=str(options["ollama_cloud_api_key"]),
+            free_provider=str(options["cloud_free_provider"]),
+            gemini_model=str(options["gemini_model"]),
+            gemini_api_key=str(options["gemini_api_key"]),
+            local_url=str(options["local_ollama_url"]),
+            local_model=str(options["local_ollama_model"]),
+            local_num_ctx_tokens=int(options["local_ollama_num_ctx"]),
             model_timeout=int(options["model_timeout_seconds"]),
             cpu_cores=int(options["external_hub_diagnostics_cpu_cores"]),
         )
@@ -294,7 +306,7 @@ async def lifecycle(app: FastAPI):
             await app.state.model.close()
 
 
-app = FastAPI(title="Hubitat MCP AI v2", version="2.0.0-alpha.214", lifespan=lifecycle)
+app = FastAPI(title="Hubitat MCP AI v2", version="2.0.0-alpha.215", lifespan=lifecycle)
 app.include_router(benchmark_router)
 app.include_router(autonomous_router)
 app.include_router(reasoning_router)
@@ -346,7 +358,10 @@ async def status():
                            not app.state.configuration_error),
         "configuration_error": app.state.configuration_error,
         "model": (app.state.model.model if app.state.model else
-                  str(options.get("cloud_free_model", "openrouter/free")
+                  str(options.get({"gemini": "gemini_model",
+                                   "local_ollama": "local_ollama_model"}.get(
+                          options.get("cloud_free_provider"), "cloud_free_model"),
+                          "openrouter/free")
                       if options.get("cloud_mode", "free") == "free"
                       else options.get("ollama_cloud_model", "nemotron-3-super")
                       if options.get("cloud_paid_provider", "openrouter") == "ollama"

@@ -1,8 +1,9 @@
-"""HomeBrainOS V2 cloud-only routing: OpenRouter free/paid or paid Ollama Cloud.
+"""HomeBrainOS V2 model routing: one explicitly selected provider per install.
 
 The native MCP agent owns investigation and native write approvals.
-The user selects exactly one provider for each installed config. No LAN Ollama,
-automatic free-to-paid conversion, cross-provider retry or billing switch.
+Free mode: OpenRouter (default), the Gemini API, or Ollama on the home network.
+Paid mode: OpenRouter or Ollama Cloud. No automatic free-to-paid conversion,
+cross-provider retry or billing switch.
 """
 from __future__ import annotations
 
@@ -10,15 +11,50 @@ import asyncio
 import json
 import re
 import time
+from ipaddress import ip_address
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from agent import Agent
-from ollama_cloud import OllamaCloudChat
+from ollama_cloud import LocalOllamaChat, OllamaCloudChat
 
 _FREE_MODEL = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$")
 _PAID_MODEL = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$")
+_GEMINI_MODEL = re.compile(r"^gemini-[a-z0-9.-]{1,80}$")
+FREE_PROVIDERS = ("openrouter", "gemini", "local_ollama")
+# Google's documented placeholder for a replayed call the model did not sign.
+_UNSIGNED_CALL = "skip_thought_signature_validator"
+
+
+def gemini_model_name(name: str) -> str:
+    value = str(name).strip()
+    if not _GEMINI_MODEL.fullmatch(value):
+        raise ValueError("Gemini model must be a model ID such as gemini-3.5-flash-lite")
+    return value
+
+
+def local_ollama_url(url: str) -> str:
+    """Accept only a plain address on the home network, so data stays there."""
+    value = str(url).strip().rstrip("/")
+    try:
+        parts = urlsplit(value)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    if host:
+        try:
+            address = ip_address(host)
+            private = address.is_private or address.is_loopback
+        except ValueError:
+            private = "." not in host or host.endswith((".local", ".lan", ".home.arpa"))
+    if (not host or not private or parts.scheme not in ("http", "https")
+            or parts.username or parts.password or parts.path
+            or parts.query or parts.fragment):
+        raise ValueError("Local Ollama URL must be a home network address, "
+                         "for example http://192.168.1.50:11434")
+    return value
 
 
 def free_model_name(name: str) -> str:
@@ -83,9 +119,12 @@ def openai_messages(original: list[dict]) -> list[dict]:
                 call_id = f"hb_{index}_{offset}"
                 raw = fun.get("arguments", {})
                 arguments = raw if isinstance(raw, str) else json.dumps(raw)
+                extra = call.get("extra_content")
                 formatted.append({
                     "id": call_id, "type": "function",
                     "function": {"name": fun["name"], "arguments": arguments},
+                    # Gemini rejects the next round without its signature.
+                    **({"extra_content": extra} if isinstance(extra, dict) else {}),
                 })
                 waiting.append((fun["name"], call_id))
             result.append({
@@ -113,6 +152,7 @@ def openai_messages(original: list[dict]) -> list[dict]:
 class OpenRouterChat:
     """Fixed HTTPS OpenRouter transport; no other model endpoints are reachable."""
     BASE = "https://openrouter.ai/api/v1"
+    LABEL = "OpenRouter"
 
     def __init__(self, *, mode: str, free_model: str, paid_model: str,
                  paid_consent: bool, api_key: str, timeout: int):
@@ -121,6 +161,9 @@ class OpenRouterChat:
             paid_consent=paid_consent, api_key=api_key)
         self.mode = selection["mode"]
         self.model = selection["model"]
+        self._connect(api_key, timeout)
+
+    def _connect(self, api_key: str, timeout: int) -> None:
         self.timeout = max(10, int(timeout))
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(float(self.timeout), connect=5.0),
@@ -134,6 +177,9 @@ class OpenRouterChat:
     async def close(self) -> None:
         await self.client.aclose()
 
+    def prepare_messages(self, messages: list[dict]) -> list[dict]:
+        return openai_messages(messages)
+
     async def round(self, messages: list[dict], tools: list[dict],
                     remaining: float) -> dict:
         try:
@@ -141,7 +187,7 @@ class OpenRouterChat:
                 self.BASE + "/chat/completions",
                 json={
                     "model": self.model,
-                    "messages": openai_messages(messages),
+                    "messages": self.prepare_messages(messages),
                     **({"tools": tools, "tool_choice": "auto"} if tools else {}),
                     "stream": False,
                 },
@@ -150,14 +196,14 @@ class OpenRouterChat:
         except httpx.HTTPStatusError as exc:
             # Never return the provider body: it may contain private home data.
             raise RuntimeError(
-                f"OpenRouter model request returned HTTP {exc.response.status_code}"
+                f"{self.LABEL} model request returned HTTP {exc.response.status_code}"
             ) from None
         except (asyncio.TimeoutError, httpx.TimeoutException):
-            raise RuntimeError("OpenRouter model request timed out") from None
+            raise RuntimeError(f"{self.LABEL} model request timed out") from None
         except httpx.RequestError:
-            raise RuntimeError("Could not contact OpenRouter") from None
+            raise RuntimeError(f"Could not contact {self.LABEL}") from None
         except ValueError:
-            raise RuntimeError("OpenRouter conversation format invalid") from None
+            raise RuntimeError(f"{self.LABEL} conversation format invalid") from None
         try:
             body = response.json()
             choice = body["choices"][0]["message"]
@@ -171,9 +217,10 @@ class OpenRouterChat:
                 arguments = fun.get("arguments", "{}")
                 if not isinstance(arguments, (str, dict)):
                     raise ValueError("invalid cloud tool arguments")
+                extra = raw.get("extra_content")
                 calls.append({"function": {
                     "name": fun["name"], "arguments": arguments,
-                }})
+                }, **({"extra_content": extra} if isinstance(extra, dict) else {})})
             # Expose only provider-returned numeric usage, not guessed cost,
             # raw messages, hidden reasoning or credential-bearing response.
             metrics: dict[str, Any] = {}
@@ -195,11 +242,37 @@ class OpenRouterChat:
                 **({"_inference_metrics": metrics} if metrics else {}),
             }
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
-            raise RuntimeError("OpenRouter returned an invalid model response") from None
+            raise RuntimeError(f"{self.LABEL} returned an invalid model response") from None
+
+
+class GeminiChat(OpenRouterChat):
+    """Gemini API through its fixed OpenAI-compatible HTTPS endpoint.
+
+    It is only free while the key's Google project has no billing enabled;
+    the add-on cannot see that.
+    """
+    BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+    LABEL = "Gemini"
+
+    def __init__(self, *, model: str, api_key: str, timeout: int):
+        self.mode = "free"
+        self.model = gemini_model_name(model)
+        if not str(api_key).strip():
+            raise ValueError("Configure the Gemini API key (gemini_api_key)")
+        self._connect(api_key, timeout)
+
+    def prepare_messages(self, messages: list[dict]) -> list[dict]:
+        prepared = openai_messages(messages)
+        for message in prepared:
+            calls = message.get("tool_calls")
+            if calls and "extra_content" not in calls[0]:
+                calls[0]["extra_content"] = {
+                    "google": {"thought_signature": _UNSIGNED_CALL}}
+        return prepared
 
 
 class CloudAgent(Agent):
-    """V2 Agent orchestration with an explicitly selected cloud provider."""
+    """V2 Agent orchestration with one explicitly selected model provider."""
 
     def __init__(self, *, mode: str = "free",
                  free_model: str = "openrouter/free",
@@ -208,6 +281,11 @@ class CloudAgent(Agent):
                  paid_provider: str = "openrouter",
                  ollama_model: str = "nemotron-3-super",
                  ollama_api_key: str = "",
+                 free_provider: str = "openrouter",
+                 gemini_model: str = "gemini-3.5-flash-lite",
+                 gemini_api_key: str = "",
+                 local_url: str = "", local_model: str = "qwen3.5:9b",
+                 local_num_ctx_tokens: int = 32768,
                  model_timeout: int = 120, cpu_cores: int = 4):
         if mode not in ("free", "paid"):
             raise ValueError("Cloud mode must be free or paid")
@@ -217,10 +295,22 @@ class CloudAgent(Agent):
             raise ValueError("Paid model consent must be a boolean")
         if mode == "paid" and not paid_consent:
             raise ValueError("Paid cloud mode requires explicit cloud_paid_consent=true")
-        # Free ALWAYS remains OpenRouter free, regardless of stored paid
-        # provider or key. Only the chosen provider/client is constructed.
-        self.provider = "ollama" if mode == "paid" and paid_provider == "ollama" else "openrouter"
-        if self.provider == "ollama":
+        if free_provider not in FREE_PROVIDERS:
+            raise ValueError("Free provider must be openrouter, gemini or local_ollama")
+        # Free mode never uses a stored paid provider or key. Only the chosen
+        # provider/client is constructed.
+        if mode == "free":
+            self.provider = free_provider
+        else:
+            self.provider = "ollama" if paid_provider == "ollama" else "openrouter"
+        if self.provider == "gemini":
+            self.cloud = GeminiChat(model=gemini_model, api_key=gemini_api_key,
+                                    timeout=model_timeout)
+        elif self.provider == "local_ollama":
+            self.cloud = LocalOllamaChat(
+                url=local_ollama_url(local_url), model=local_model,
+                num_ctx=local_num_ctx_tokens, timeout=model_timeout)
+        elif self.provider == "ollama":
             self.cloud = OllamaCloudChat(
                 model=ollama_model, api_key=ollama_api_key,
                 paid_consent=paid_consent, timeout=model_timeout,
@@ -257,7 +347,7 @@ class CloudAgent(Agent):
         result = await super().answer(*args, **kwargs)
         result["prompt_profile"] = getattr(self, "prompt_profile", "upstream")
         result["model_route"] = {
-            "provider": "cloud",
+            "provider": "local" if self.provider == "local_ollama" else "cloud",
             "attempted_provider": self.provider,
             "mode": self.cloud.mode,
             "model": self.model,
