@@ -109,7 +109,8 @@ async def _rows(read, since, until):
     for _ in range(MAX_PAGES):
         body = _page(await read({
             "mode": "past", "since": since.strftime(_OUT), "until": until.strftime(_OUT),
-            "cursor": cursor, "pageSize": PAGE_SIZE}))
+            # Without limit 0 the hub caps the whole result at 100 rows.
+            "limit": 0, "cursor": cursor, "pageSize": PAGE_SIZE}))
         rows.extend(row for row in body["entries"] if isinstance(row, dict))
         cursor = body.get("nextCursor")
         if not cursor or not body["entries"]:
@@ -208,7 +209,9 @@ async def read_log_window(mcp: MCPClient, args: dict, timezone_name: str,
         **summarize(windows),
         "note": (
             "Log lines, not radio messages or traffic: debug logging writes many lines "
-            "per event and silent devices do not appear. Compare each source with its "
+            "per event and silent devices do not appear. Radio traffic is not measured "
+            "here: similar counts do not show it was normal, so say it was not "
+            "measured rather than high or normal. Compare each source with its "
             "own before and after counts. A window with all_rows_read false or "
             "time_fully_elapsed false is incomplete. Zero older rows can mean the hub "
             "no longer keeps them."),

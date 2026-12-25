@@ -32,8 +32,8 @@ ROWS = [
 
 
 class FakeMCP:
-    def __init__(self, rows=ROWS, endless=False):
-        self.rows, self.endless, self.calls = rows, endless, []
+    def __init__(self, rows=ROWS, endless=False, step=2):
+        self.rows, self.endless, self.step, self.calls = rows, endless, step, []
 
     async def list_tools(self, refresh=False):
         return [{"name": "hub_read_diagnostics", "inputSchema": {
@@ -46,13 +46,18 @@ class FakeMCP:
         query = args["args"]
         matched = [r for r in self.rows
                    if query["since"] < r["time"][:19] <= query["until"]]
+        # As on the hub: 100 rows in total unless limit is 0.
+        if query.get("limit", 100):
+            matched_rows = matched[:query.get("limit", 100)]
+        else:
+            matched_rows = matched
         offset = int(query["cursor"] or 0)
-        page = matched[offset:offset + 2]
+        page = matched_rows[offset:offset + self.step]
         if self.endless:
             page = self.rows[:2]
         body = {"matched": 9999 if self.endless else len(matched), "entries": page}
-        if self.endless or offset + 2 < len(matched):
-            body["nextCursor"] = str(offset + 2)
+        if self.endless or offset + self.step < len(matched_rows):
+            body["nextCursor"] = str(offset + self.step)
         return {"content": [{"type": "text", "text": json.dumps(body)}]}
 
 
@@ -71,6 +76,12 @@ class LogWindowTests(unittest.TestCase):
         self.assertEqual(valve["first_rows_in_window"][0]["message"], "Refresh")
         self.assertEqual(result["only_in_window"], [])
         self.assertTrue(all(w["all_rows_read"] for w in result["windows"].values()))
+
+    def test_reads_past_the_hubs_default_row_cap(self):
+        rows = [row(f"12:0{n // 60}:{n % 60:02d}", 1, "Valve", "Refresh") for n in range(1, 151)]
+        result = read(FakeMCP(rows, step=100))
+        self.assertEqual(result["windows"]["window"]["lines"], 150)
+        self.assertTrue(result["windows"]["window"]["all_rows_read"])
 
     def test_partial_and_unelapsed_windows_are_marked(self):
         mcp = FakeMCP(endless=True)
