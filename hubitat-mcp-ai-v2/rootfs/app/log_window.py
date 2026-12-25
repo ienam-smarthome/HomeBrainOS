@@ -33,14 +33,16 @@ TOOL_DEFINITION = {
             "this FIRST for how busy, noisy or active the hub, a mesh or a device "
             "was around a time, or whether that was unusual, instead of reading raw "
             "log rows. A source with similar counts before and after is routine. "
+            "If no date was given, pass HH:MM only and never guess a date. "
             "Counts are log lines, not radio messages or traffic. Give start and "
             "end as hub local time; for a single time use a few minutes around it."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "start": {"type": "string", "description": "YYYY-MM-DD HH:MM, hub local time."},
-                "end": {"type": "string", "description": "At most 30 minutes after start."},
+                "start": {"type": "string", "description": (
+                    "HH:MM (the most recent one) or YYYY-MM-DD HH:MM, hub local time.")},
+                "end": {"type": "string", "description": "Same form, at most 30 minutes after start."},
             },
             "required": ["start", "end"],
             "additionalProperties": False,
@@ -53,13 +55,26 @@ class LogWindowUnavailable(ValueError):
     pass
 
 
-def _time(value):
+def _span(first, last, now):
+    """start and end as datetimes; a bare clock time means its latest occurrence."""
+    values = [str(first).strip(), str(last).strip()]
     for pattern in _TIME_FORMATS:
         try:
-            return datetime.strptime(str(value).strip(), pattern)
+            return tuple(datetime.strptime(value, pattern) for value in values)
         except ValueError:
             continue
-    raise LogWindowUnavailable("start and end must be YYYY-MM-DD HH:MM in hub local time")
+    try:
+        clocks = [datetime.strptime(value, "%H:%M").time() for value in values]
+    except ValueError:
+        raise LogWindowUnavailable(
+            "start and end must both be HH:MM, or both YYYY-MM-DD HH:MM, "
+            "in hub local time") from None
+    start, end = (datetime.combine(now.date(), clock) for clock in clocks)
+    if end <= start:
+        end += timedelta(days=1)
+    if start >= now:
+        start, end = start - timedelta(days=1), end - timedelta(days=1)
+    return start, end
 
 
 async def _log_route(mcp: MCPClient):
@@ -159,11 +174,11 @@ async def read_log_window(mcp: MCPClient, args: dict, timezone_name: str,
                           *, now: datetime | None = None) -> dict:
     if not isinstance(args, dict) or set(args) != {"start", "end"}:
         raise LogWindowUnavailable("give exactly start and end")
-    start, end = _time(args["start"]), _time(args["end"])
-    if not timedelta(0) < end - start <= MAX_WINDOW:
-        raise LogWindowUnavailable("end must be after start by at most 30 minutes")
     if now is None:
         now = datetime.now(ZoneInfo(timezone_name)).replace(tzinfo=None)
+    start, end = _span(args["start"], args["end"], now)
+    if not timedelta(0) < end - start <= MAX_WINDOW:
+        raise LogWindowUnavailable("end must be after start by at most 30 minutes")
     if start >= now:
         raise LogWindowUnavailable(
             "start is in the future; hub local time is now " + now.strftime(_OUT))
@@ -180,6 +195,12 @@ async def read_log_window(mcp: MCPClient, args: dict, timezone_name: str,
             "lines": len(rows), "all_rows_read": complete,
             "time_fully_elapsed": until <= now,
         }
+    if not any(rows for rows, _complete in windows.values()):
+        # Zeros would read as "nothing happened"; usually the date is wrong.
+        raise LogWindowUnavailable(
+            f"the hub log has no lines from {spans['before'][0].strftime(_OUT)} to "
+            f"{spans['after'][1].strftime(_OUT)}; this is not evidence of no activity. "
+            f"Check the date: hub local time is now {now.strftime(_OUT)}")
     return {
         "source": "native Hubitat past log, counted by the add-on",
         "hub_timezone": timezone_name,

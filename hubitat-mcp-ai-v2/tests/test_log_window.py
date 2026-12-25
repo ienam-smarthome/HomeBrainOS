@@ -80,9 +80,19 @@ class LogWindowTests(unittest.TestCase):
         self.assertEqual(result["windows"]["after"]["lines"], 0)
         self.assertEqual(len(mcp.calls), 2 * MAX_PAGES)
 
+    def test_a_bare_clock_time_means_its_latest_occurrence(self):
+        args = {"start": "12:00", "end": "12:05"}
+        self.assertEqual(read(FakeMCP(), args)["windows"]["window"]["lines"], 3)
+        early = read(FakeMCP(), args, now=datetime(2026, 1, 2, 9, 0))
+        self.assertEqual(early["windows"]["window"]["after"], "2026-01-01 12:00:00")
+
+    def test_an_empty_period_is_an_error_not_zeros(self):
+        with self.assertRaisesRegex(LogWindowUnavailable, "now 2026-01-01 13:00:00"):
+            read(FakeMCP(), {"start": "2025-02-17 00:30", "end": "2025-02-17 00:45"})
+
     def test_bad_or_future_times_read_nothing(self):
         mcp = FakeMCP()
-        for args in ({}, {"start": "12:00", "end": "12:05"},
+        for args in ({}, {"start": "12:00", "end": "2026-01-01 12:05"},
                      {"start": "2026-01-01 12:05", "end": "2026-01-01 12:00"},
                      {"start": "2026-01-01 12:00", "end": "2026-01-01 13:00"},
                      {"start": "2026-01-01 13:36", "end": "2026-01-01 13:38"}):
