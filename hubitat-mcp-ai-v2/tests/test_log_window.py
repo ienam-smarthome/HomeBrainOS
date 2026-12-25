@@ -11,7 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "rootfs" / "app"))
 
 from agent import Agent
-from log_window import MAX_PAGES, LogWindowUnavailable, read_log_window
+from log_window import MAX_PAGES, LogWindowUnavailable, read_log_health, read_log_window
+from source_progress import current_source_progress
 
 NOW = datetime(2026, 1, 1, 13, 0)
 ARGS = {"start": "2026-01-01 12:00", "end": "2026-01-01 12:05"}
@@ -45,7 +46,8 @@ class FakeMCP:
         self.calls.append(args)
         query = args["args"]
         matched = [r for r in self.rows
-                   if query["since"] < r["time"][:19] <= query["until"]]
+                   if query["since"] < r["time"][:19] <= query["until"]
+                   and query.get("level") in (None, r["level"].lower())]
         # As on the hub: 100 rows in total unless limit is 0.
         if query.get("limit", 100):
             matched_rows = matched[:query.get("limit", 100)]
@@ -155,6 +157,34 @@ class LogWindowTests(unittest.TestCase):
             self.assertFalse(result["notifications"]["checked"])
             self.assertEqual(result["windows"]["window"]["lines"], 3)
 
+    def test_health_groups_errors_and_warnings_with_their_times(self):
+        rows = [row("08:00:00", 3, "Pinger", "Stale: A (4.1h), B (5.0h)", "WARN"),
+                row("09:00:00", 3, "Pinger", "Stale: B (6.0h)", "WARN"),
+                row("10:00:00", 3, "Pinger", "Stale: B (7.0h)", "WARN"),
+                row("07:00:00", 4, "Bridge", "Timed out", "ERROR"),
+                row("11:00:00", 1, "Valve", "Refresh", "DEBUG")]
+        mcp = FakeMCP(rows)
+        result = asyncio.run(read_log_health(mcp, {}, "Europe/London", now=NOW))
+        self.assertEqual([call["args"]["level"] for call in mcp.calls], ["error", "warn", "warn"])
+        self.assertEqual([(e["level"], e["source"], e["count"]) for e in result["sources"]],
+                         [("error", "Bridge", 1), ("warn", "Pinger", 3)])
+        latest, older = result["sources"][1]["messages"]
+        self.assertEqual((latest["count"], latest["latest_message"], older["last"]),
+                         (2, "Stale: B (7.0h)", "2026-01-01 08:00:00"))
+        self.assertTrue(result["levels_read"]["warn"]["all_rows_read"])
+        for bad in ({"hours": 0}, {"hours": "24"}, {"days": 1}):
+            with self.subTest(args=bad), self.assertRaises(LogWindowUnavailable):
+                asyncio.run(read_log_health(mcp, bad, "Europe/London", now=NOW))
+
+    def test_a_read_through_a_manage_gateway_counts_as_a_read(self):
+        def receipt(leaf):
+            return {"name": "hub_manage_logs", "arguments": {"tool": leaf, "args": {}},
+                    "success": True, "result_kind": "tool_result", "response": "{}"}
+        progress = current_source_progress(
+            [receipt("hub_get_logs"), receipt("hub_clear_logs")])
+        self.assertEqual((progress["read_attempts"], progress["successful_read_receipts"]),
+                         (1, 1))
+
     def test_agent_offers_and_records_the_read(self):
         agent = Agent("http://model.invalid", "m", "", 30)
         replies = [{"content": "", "tool_calls": [{"function": {
@@ -171,6 +201,7 @@ class LogWindowTests(unittest.TestCase):
             "Why was it busy at noon?", [], FakeMCP(), 60, loop_profile="plain"))
         asyncio.run(agent.close())
         self.assertIn("homebrain_log_window", offered[0])
+        self.assertIn("homebrain_log_health", offered[0])
         call = result["tool_calls"][0]
         self.assertEqual((call["success"], call["result_kind"]), (True, "local_log_read"))
         progress = result["current_read_source_progress"]

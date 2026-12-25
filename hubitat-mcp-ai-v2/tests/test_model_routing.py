@@ -264,7 +264,7 @@ class AddonCloudConfigTests(unittest.TestCase):
 
     def test_schema_offers_free_providers_and_paid_requires_explicit_consent(self):
         config = (Path(__file__).resolve().parents[1] / "config.yaml").read_text()
-        self.assertIn("version: \"2.0.0-alpha.223\"", config)
+        self.assertIn("version: \"2.0.0-alpha.224\"", config)
         self.assertNotIn("model_base_url:", config)
         self.assertIn("cloud_free_provider: list(openrouter|gemini|local_ollama)", config)
         self.assertIn("gemini_api_key: password?", config)

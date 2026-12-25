@@ -40,6 +40,14 @@ def _domain_source_rejected(item: dict) -> bool:
     )
 
 
+def _leaf(item: dict) -> str:
+    """The declared tool a gateway call ran, else the called tool itself."""
+    args = item.get("arguments")
+    leaf = args.get("tool") if isinstance(args, dict) else None
+    name = str(item.get("name"))
+    return leaf if name.startswith("hub_manage_") and isinstance(leaf, str) else name
+
+
 def current_source_progress(receipts: list[dict] | None) -> dict[str, Any]:
     """Count executed, actual current-request read attempts and successes.
 
@@ -57,7 +65,7 @@ def current_source_progress(receipts: list[dict] | None) -> dict[str, Any]:
             continue
         name = item.get("name")
         if (not isinstance(name, str) or name in _NON_OBSERVATIONS
-                or not is_read_only_review_tool(name)):
+                or not is_read_only_review_tool(_leaf(item))):
             continue
         # Some model/tool schema and pre-dispatch validation failures never
         # reached an actual read. Do not count them as executed observations.
