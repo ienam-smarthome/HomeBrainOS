@@ -230,6 +230,23 @@ class LeafReader:
         return await self.mcp.call(gateway, {"tool": leaf, "args": args})
 
 
+def _state_tool_members(row: dict) -> list[dict]:
+    """Devices named by the client's own current-state read of the native inventory.
+
+    It only tells which ids this request has seen and under what name; the per-device
+    policy still re-reads each target's detail and inventory row before authorising.
+    """
+    if row.get("result_kind") != "local_state_read":
+        return []
+    try:
+        state = json.loads(row.get("response", ""))["local_current_state"]
+        groups = [*state["metrics"].values(), state.get("name_matches") or {}]
+        return [item for group in groups if isinstance(group, dict)
+                for item in group.get("members") or [] if isinstance(item, dict)]
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return []
+
+
 def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | None:
     """Structured on/off write (one device or a ``commands`` list) -> per-device candidates, else None.
 
@@ -268,7 +285,10 @@ def batch_light_candidates(args: dict, receipts: list[dict]) -> list[dict] | Non
         if not isinstance(row, dict) or row.get("success") is not True:
             continue
         doc = _original(row)
-        if row.get("name") in ("hub_list_devices", "hub_get_room"):
+        if row.get("name") == "homebrain_current_state":
+            for item in _state_tool_members(row):
+                remember({"id": item.get("id"), "label": item.get("name")})
+        elif row.get("name") in ("hub_list_devices", "hub_get_room"):
             listed_rows = (doc or {}).get("devices")
             if not listed_rows and isinstance(doc, dict) and isinstance(doc.get("summary"), str):
                 # format="context" listings carry a text summary instead of device rows.
