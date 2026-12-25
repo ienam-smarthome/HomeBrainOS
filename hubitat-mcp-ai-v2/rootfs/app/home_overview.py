@@ -33,7 +33,9 @@ TOOL_DEFINITION = {
             "this FIRST for questions about what is currently on, open, active, "
             "heating, wet, offline, quiet or low on battery; one call is enough. "
             "It returns only the matching devices with ids, plus how many devices "
-            "report that attribute. For lights also request other_switches_on. It "
+            "report that attribute. Request only the metrics the question needs: "
+            "other_switches_on is a long list, for questions about switches, plugs "
+            "or everything that is on. It "
             "gives no history, causes, temperatures or room names, and it is not a "
             "device identity read for a command: read the device before writing."
         ),
