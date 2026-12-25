@@ -439,6 +439,9 @@ def _compute(receipts: list[dict], args: dict) -> dict:  # noqa: C901
             n = _number(v)
             keyed.append((r, n if n is not None else (_instant(v).timestamp() if _instant(v) else None), v))
         usable = [k for k in keyed if k[1] is not None]
+        if not usable:
+            # Nothing is numeric or a time, so sort text such as labels.
+            usable = [(r, v.casefold(), v) for r, _, v in keyed if isinstance(v, str)]
         out["rows_not_sortable"] = len(keyed) - len(usable)
         usable.sort(key=lambda k: k[1], reverse=bool(args.get("descending")))
         out["rows"] = [r for r, _, _ in usable[:limit]]
