@@ -603,8 +603,52 @@ def validate_catalog_inspection_args(args: dict) -> str:
     return name.strip()
 
 
+# Tools whose full definitions are always listed, by declared name. In "compact"
+# listing every other native tool is listed short until this request asks for it.
+FULL_LISTING_TOOLS = frozenset({
+    "hub_read_devices", "hub_manage_devices", "hub_call_device_command",
+    "hub_list_devices", "hub_get_device", "hub_search_tools",
+})
+SHORT_LISTING_NOTE = (
+    " [Short listing. For the full definition call homebrain_inspect_mcp_catalog "
+    "with this name.]"
+)
+
+
+def _brief_schema(schema) -> dict:
+    """Types, choices and required names only; the live catalog still validates calls."""
+    if not isinstance(schema, dict):
+        return {}
+    out = {key: schema[key] for key in ("type", "enum") if key in schema}
+    if isinstance(schema.get("items"), dict):
+        out["items"] = {key: schema["items"][key]
+                        for key in ("type", "enum") if key in schema["items"]}
+    return out
+
+
+def short_tool_definition(item: dict) -> dict:
+    """A callable stub for one native tool: first sentence plus argument names."""
+    name = item["name"]
+    listed = " ".join(str(item.get("description") or name).split())
+    first, stop, _ = listed.partition(". ")
+    summary = (first + stop.strip())[:160]
+    schema = item.get("inputSchema") if isinstance(item.get("inputSchema"), dict) else {}
+    properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    parameters = {"type": "object",
+                  "properties": {key: _brief_schema(value) for key, value in properties.items()}}
+    if isinstance(schema.get("required"), list):
+        parameters["required"] = list(schema["required"])
+    if "tool" in properties and "args" in properties:
+        summary += ' Gateway: call {"tool": leaf, "args": {...}}; {} lists leaf schemas.'
+        parameters["additionalProperties"] = False
+    return {"type": "function", "function": {
+        "name": name, "description": summary + SHORT_LISTING_NOTE,
+        "parameters": parameters}}
+
+
 def model_tools(
-    catalog: list[dict], leaf_catalogs: dict[str, dict[str, dict]] | None = None
+    catalog: list[dict], leaf_catalogs: dict[str, dict[str, dict]] | None = None,
+    short_except: frozenset[str] | set[str] | None = None,
 ) -> list[dict]:
     """Present live MCP schemas with an explicit gateway call shape.
 
@@ -614,6 +658,9 @@ def model_tools(
     """
     rendered = []
     for item in catalog:
+        if short_except is not None and item["name"] not in short_except:
+            rendered.append(short_tool_definition(item))
+            continue
         schema = item.get("inputSchema") or {"type": "object", "properties": {}}
         description = str(item.get("description") or item["name"])
         properties = schema.get("properties") if isinstance(schema, dict) else None
@@ -1050,7 +1097,10 @@ class Agent:
             # Distinguish failed initial MCP discovery from an executed native
             # read that returned zero rows. Do not retry or invoke the model.
             raise InitialCatalogUnavailable(str(exc)) from None
-        tools = model_tools(catalog)
+        # None lists every definition in full; a set lists only those names in full.
+        full_listing = (set(FULL_LISTING_TOOLS)
+                        if getattr(self, "tool_listing", "full") == "compact" else None)
+        tools = model_tools(catalog, short_except=full_listing)
         native_catalog_names = {
             item["name"] for item in catalog
             if isinstance(item, dict) and isinstance(item.get("name"), str)
@@ -1621,6 +1671,7 @@ class Agent:
             return {
                 "success": bool(verified_answer), "prior_receipts_used": prior_receipts,
                 "loop_profile": loop_profile_in_use,
+                "tool_listing": "full" if full_listing is None else "compact",
                 "answer": verified_answer or "The model returned an empty answer.",
                 "structured_history_verification": verification_meta,
                 "temporal_transition_verification": transition_meta,
@@ -1892,8 +1943,10 @@ class Agent:
         completion_retry_sent = False
         already_in_state_refusals: list[dict[str, Any]] = []
         while True:
-            if hasattr(mcp, "cached_leaf_schemas"):
-                tools = model_tools(catalog, mcp.cached_leaf_schemas())
+            if hasattr(mcp, "cached_leaf_schemas") or full_listing is not None:
+                cached = getattr(mcp, "cached_leaf_schemas", None)
+                tools = model_tools(catalog, cached() if cached else None,
+                                    short_except=full_listing)
                 if state_offered:
                     tools.append(STATE_TOOL_DEFINITION)
                 tools.append(_CATALOG_TOOL_DEFINITION)
@@ -1979,6 +2032,7 @@ class Agent:
                     **(evidence if notice else {}),
                     "error": "deadline", "prior_receipts_used": prior_receipts,
                     "loop_profile": loop_profile_in_use,
+                    "tool_listing": "full" if full_listing is None else "compact",
                     "leaf_schema_discoveries": leaf_schema_discoveries,
                     "tool_calls": receipts,
                     "rounds": rounds,
@@ -2002,6 +2056,7 @@ class Agent:
             )
             round_receipt_count = len(receipts)
             round_tools_offered = len(tools)
+            round_tool_characters = len(json.dumps(tools, ensure_ascii=False, default=str))
             round_message_count = len(messages)
             round_start = time.monotonic()
             try:
@@ -2030,6 +2085,7 @@ class Agent:
                     **(evidence if notice else {}),
                     "error": "model", "model_error_kind": model_error_kind(exc),
                     "loop_profile": loop_profile_in_use,
+                    "tool_listing": "full" if full_listing is None else "compact",
                     "tool_calls": receipts, "rounds": rounds,
                     "model_round_metrics": model_round_metrics,
                     "prior_receipts_used": prior_receipts,
@@ -2061,6 +2117,7 @@ class Agent:
                     ),
                     "source_receipts_before": round_receipt_count,
                     "tools_offered": round_tools_offered,
+                    "tool_definition_characters": round_tool_characters,
                     "model_messages_before": round_message_count,
                 })
             calls = message.get("tool_calls") or []
@@ -3094,6 +3151,20 @@ class Agent:
                         )
                     if is_catalog:
                         catalog_query_name = validate_catalog_inspection_args(args)
+                        if full_listing is not None and catalog_query_name:
+                            full_listing.add(catalog_query_name)
+                            full_listing.update(
+                                row["name"] for row in inspect_native_catalog(
+                                    catalog, catalog_query_name)["gateway_candidates_from_live_schema"])
+                    if (full_listing is not None and name in native_catalog_names
+                            and name not in full_listing):
+                        full_listing.add(name)
+                        # The model must see the full definition before it writes.
+                        if is_native_action_proposal(name, args, catalog):
+                            raise MCPError(
+                                "NOT submitted: this tool was listed short. Its full "
+                                "definition is listed from the next round; check it, "
+                                "then send the call again.")
                     if is_clock or is_skill or is_compute:
                         if not isinstance(args, dict):
                             raise MCPContractError("Local tool parameters must be an object")

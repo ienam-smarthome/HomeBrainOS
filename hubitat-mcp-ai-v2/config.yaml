@@ -1,5 +1,5 @@
 name: "Hubitat MCP AI v2 (Preview)"
-version: "2.0.0-alpha.217"
+version: "2.0.0-alpha.218"
 slug: hubitat_mcp_ai_v2
 description: "Clean, model-led Hubitat MCP assistant with external diagnostics recorder"
 url: "https://github.com/ienam-smarthome/HomeBrainOS"
@@ -52,6 +52,9 @@ options:
   prompt_profile: "upstream"
   # full = every control layer; plain = tool loop plus approval and write guards only (for comparison).
   loop_profile: "full"
+  # full = every Hubitat tool definition each round; compact = short listings for rarely
+  # used tools, with the full definition loaded once the model asks or calls one.
+  tool_listing: "full"
   hub_timezone: "Europe/London"
   external_hub_diagnostics_enabled: false
   external_hub_diagnostics_probe_seconds: 30
@@ -98,6 +101,7 @@ schema:
   routine_auto_approve_internet_block: bool
   prompt_profile: list(upstream|legacy)
   loop_profile: list(full|plain)
+  tool_listing: list(full|compact)
   hub_timezone: str
   external_hub_diagnostics_enabled: bool
   external_hub_diagnostics_hub_url: str?

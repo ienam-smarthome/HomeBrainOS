@@ -72,6 +72,7 @@ DEFAULTS: dict[str, Any] = {
     "routine_auto_approve_internet_block": True,
     "prompt_profile": "upstream",
     "loop_profile": "full",
+    "tool_listing": "full",
     "hub_timezone": "Europe/London",
     "external_hub_diagnostics_enabled": False,
     "external_hub_diagnostics_hub_url": "",
@@ -188,6 +189,7 @@ async def lifecycle(app: FastAPI):
         app.state.model.hub_timezone = str(options["hub_timezone"])
         app.state.model.prompt_profile = str(options.get("prompt_profile", "upstream"))
         app.state.model.loop_profile = str(options.get("loop_profile", "full"))
+        app.state.model.tool_listing = str(options.get("tool_listing", "full"))
     except ValueError as exc:
         app.state.configuration_error = str(exc)
     # Model key/config must not disable independent read-only System Health.
@@ -306,7 +308,7 @@ async def lifecycle(app: FastAPI):
             await app.state.model.close()
 
 
-app = FastAPI(title="Hubitat MCP AI v2", version="2.0.0-alpha.217", lifespan=lifecycle)
+app = FastAPI(title="Hubitat MCP AI v2", version="2.0.0-alpha.218", lifespan=lifecycle)
 app.include_router(benchmark_router)
 app.include_router(autonomous_router)
 app.include_router(reasoning_router)
