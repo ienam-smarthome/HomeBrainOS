@@ -919,6 +919,20 @@ def cpu_load_context(result: dict, core_count: int) -> dict | None:
     }
 
 
+# Seconds to wait before the one retry of a busy model service.
+BUSY_RETRY_DELAY = {"429": 10.0, "503": 3.0}
+BUSY_ADVICE = {
+    "429": "The model service's rate limit was reached. Try again in a minute.",
+    "503": "The model service is temporarily unavailable. Try again shortly.",
+}
+
+
+def busy_model_status(error: Exception) -> str | None:
+    """429 or 503 when the provider refused a model request for being busy."""
+    found = re.search(r"model request returned HTTP (429|503)\b", str(error))
+    return found.group(1) if found else None
+
+
 class ModelEndpointUnavailable(RuntimeError):
     """Primary model cannot be contacted before receiving a model response.
 
@@ -2072,7 +2086,15 @@ class Agent:
             round_message_count = len(messages)
             round_start = time.monotonic()
             try:
-                message = await self.round(messages, tools, remaining)
+                try:
+                    message = await self.round(messages, tools, remaining)
+                except RuntimeError as busy:
+                    delay = BUSY_RETRY_DELAY.get(busy_model_status(busy))
+                    # Once, and only while no tool has run in this request.
+                    if delay is None or receipts or remaining <= delay + 5:
+                        raise
+                    await asyncio.sleep(delay)
+                    message = await self.round(messages, tools, remaining - delay)
             except RuntimeError as exc:
                 if (enable_source_review and enable_causal_follow_through
                         and review_kind(question) == "causal"
@@ -2090,10 +2112,16 @@ class Agent:
                 if causal_follow_through_candidate and not notice:
                     return completed_answer(causal_follow_through_candidate,
                                             "causal_follow_through_model_error_fallback")
+                status = busy_model_status(exc)
+                if status and not receipts and not notice:
+                    notice_text = (BUSY_ADVICE[status]
+                                   + " Nothing was run or sent to any device.")
+                else:
+                    notice_text = notice
                 return {
                     "success": False,
                     "answer": (f"Model/transport failure: {redact(str(exc))}"
-                               + ("\n\n" + notice if notice else "")),
+                               + ("\n\n" + notice_text if notice_text else "")),
                     **(evidence if notice else {}),
                     "error": "model", "model_error_kind": model_error_kind(exc),
                     "loop_profile": loop_profile_in_use,
