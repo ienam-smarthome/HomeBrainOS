@@ -118,6 +118,10 @@ from home_overview import (
     TOOL_NAME as STATE_TOOL, TOOL_DEFINITION as STATE_TOOL_DEFINITION,
     read_current_state,
 )
+from log_window import (
+    TOOL_NAME as LOG_TOOL, TOOL_DEFINITION as LOG_TOOL_DEFINITION,
+    read_log_window,
+)
 from receipt_compute import (
     draft_states_aggregate, field_meaning_prose_note, normalize_list_devices_args, filter_scope_note, partial_coverage_note, temperature_unit_note, unsupported_year_note, action_outcome_note, changed_since_refusal, partial_ranking_warning, unrun_tool_note, unit_conversion_note,
     issued_cursors, cursor_continuation,
@@ -424,6 +428,7 @@ Client integration (added by this add-on, not part of the Hubitat server):
 - For an ordinary device on/off, block or unblock, do not ask the user for confirmation or stop at a plan: the client applies its own approval policy to the call you send.
 - Time: homebrain_read_clock reports the client clock. Use it for relative times and for changedSince/since (ISO 8601 with offset). State a date or year only if a tool result gives it. A single clock time without an explicit recurrence is not a daily trigger.
 - For what is currently on, open, active, heating, offline or low on battery, call homebrain_current_state first instead of listing devices.
+- For how much activity, noise or traffic there was around a time, call homebrain_log_window first instead of reading raw log rows. Its counts are log lines, not radio traffic: do not say traffic was high unless a source measures it, and do not name a source as the cause when it writes as much before and after.
 - When a row result carries client_row_compute_hint and the answer needs a count, ranking, total or gap, call homebrain_compute_receipt next and use its exact output.
 - homebrain_read_prior_evidence reads earlier receipts of this conversation; it is not a live reading. homebrain_inspect_mcp_catalog lists this request's tools without running any.
 - For why/cause questions, separate what a source reports, plausible explanations, and a cause supported by evidence that discriminates between them. A missing returned record is not proof that an event did not occur.
@@ -1122,6 +1127,11 @@ class Agent:
         state_offered = bool({"hub_list_devices", "hub_read_devices"} & native_catalog_names)
         if state_offered:
             tools.append(STATE_TOOL_DEFINITION)
+        if LOG_TOOL in native_catalog_names:
+            raise MCPError("Connected MCP catalog conflicts with reserved local log reader")
+        log_offered = bool({"hub_get_logs", "hub_read_diagnostics"} & native_catalog_names)
+        if log_offered:
+            tools.append(LOG_TOOL_DEFINITION)
         tools.append(_CATALOG_TOOL_DEFINITION)
         tools.append(CLOCK_TOOL_DEFINITION)
         tools.append(COMPUTE_TOOL_DEFINITION)
@@ -1949,6 +1959,8 @@ class Agent:
                                     short_except=full_listing)
                 if state_offered:
                     tools.append(STATE_TOOL_DEFINITION)
+                if log_offered:
+                    tools.append(LOG_TOOL_DEFINITION)
                 tools.append(_CATALOG_TOOL_DEFINITION)
                 tools.append(CLOCK_TOOL_DEFINITION)
                 tools.append(COMPUTE_TOOL_DEFINITION)
@@ -3139,10 +3151,11 @@ class Agent:
                     is_skill = name == SKILL_TOOL
                     is_compute = name == COMPUTE_TOOL
                     is_state = name == STATE_TOOL
+                    is_log = name == LOG_TOOL
                     cursor_refusal = None
                     cursor_note = None
                     arg_adjustment = None
-                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute or is_state) and name not in native_catalog_names:
+                    if not (is_prior or is_monitor or is_catalog or is_clock or is_skill or is_compute or is_state or is_log) and name not in native_catalog_names:
                         raise CatalogToolUnavailable(
                             "Requested tool is not present in this request's connected "
                             "MCP tools/list snapshot. No call was executed. "
@@ -3388,6 +3401,10 @@ class Agent:
                         result = {"local_current_state": await asyncio.wait_for(
                             read_current_state(mcp, args),
                             timeout=max(0.1, deadline - time.monotonic()))}
+                    elif is_log:
+                        result = {"local_log_window": await asyncio.wait_for(
+                            read_log_window(mcp, args, clock_timezone_name),
+                            timeout=max(0.1, deadline - time.monotonic()))}
                     elif is_prior:
                         result = {
                             "local_prior_evidence": prior_reader(
@@ -3506,6 +3523,11 @@ class Agent:
                         model_result = result
                     elif is_state:
                         record["result_kind"] = "local_state_read"
+                        record["operation_executed"] = True
+                        record["read_only"] = True
+                        model_result = result
+                    elif is_log:
+                        record["result_kind"] = "local_log_read"
                         record["operation_executed"] = True
                         record["read_only"] = True
                         model_result = result

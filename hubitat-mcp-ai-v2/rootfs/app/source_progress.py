@@ -21,7 +21,8 @@ _NON_OBSERVATIONS = frozenset({
     "homebrain_read_prior_evidence", "homebrain_inspect_mcp_catalog",
     "homebrain_read_clock", "homebrain_read_skill", "homebrain_compute_receipt",
 })
-_READ_RESULT_TYPES = frozenset({"tool_result", "local_monitor_read", "local_state_read"})
+_READ_RESULT_TYPES = frozenset({"tool_result", "local_monitor_read", "local_state_read",
+                               "local_log_read"})
 
 
 def _domain_source_rejected(item: dict) -> bool:
