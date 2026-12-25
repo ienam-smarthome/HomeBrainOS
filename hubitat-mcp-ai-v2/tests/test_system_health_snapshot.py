@@ -80,7 +80,7 @@ class SystemHealthSnapshotTests(unittest.TestCase):
         ], total=2))
         for key in ("contact_open", "water_wet", "heating_active",
                     "reported_offline", "other_switches_on"):
-            self.assertEqual(result["metrics"][key]["count"], 0)
+            self.assertIsNone(result["metrics"][key]["count"])
             self.assertEqual(result["metrics"][key]["devices_with_state"], 0)
         self.assertTrue(any("absent reading" in note for note in result["notes"]))
 
