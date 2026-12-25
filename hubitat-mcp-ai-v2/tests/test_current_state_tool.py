@@ -18,11 +18,20 @@ DEVICES = [
     {"id": "2", "label": "Kitchen Light", "currentStates": {"switch": "off"}},
     {"id": "3", "label": "Balcony Door", "currentStates": {"contact": "open"}},
 ]
+READINGS = [
+    {"id": "4", "label": "Dryer Plug", "room": "Utility",
+     "currentStates": {"switch": "on", "power": "0"}},
+    {"id": "5", "label": "Washer Plug", "currentStates": {"switch": "on", "power": "41.5"}},
+    {"id": "6", "label": "Study TRV", "name": "Valve", "room": "Study",
+     "currentStates": {"temperature": "-1.5", "heatingSetpoint": "16",
+                       "thermostatMode": "heat"}},
+]
 
 
 class FakeMCP:
-    def __init__(self):
+    def __init__(self, devices=DEVICES):
         self.calls = []
+        self.devices = devices
 
     async def list_tools(self, refresh=False):
         return [{"name": "hub_list_devices",
@@ -31,7 +40,7 @@ class FakeMCP:
     async def call(self, name, args):
         self.calls.append(name)
         return {"content": [{"type": "text", "text": json.dumps(
-            {"devices": DEVICES, "total": len(DEVICES)})}]}
+            {"devices": self.devices, "total": len(self.devices)})}]}
 
 
 class CurrentStateTests(unittest.TestCase):
@@ -42,10 +51,38 @@ class CurrentStateTests(unittest.TestCase):
                          ["Hall Light"])
         self.assertNotIn("Kitchen Light", json.dumps(result))
 
+    def test_temperatures_and_power_draw(self):
+        mcp = FakeMCP(READINGS)
+        result = asyncio.run(read_current_state(
+            mcp, {"metrics": ["temperatures", "power_draw", "other_switches_on"]}))
+        metrics = result["metrics"]
+        [valve] = metrics["temperatures"]["members"]
+        self.assertEqual((valve["temperature"], valve["room"], valve["heatingSetpoint"]),
+                         (-1.5, "Study", "16"))
+        self.assertEqual(metrics["power_draw"]["devices_with_state"], 2)
+        self.assertEqual([(m["name"], m["power_w"]) for m in metrics["power_draw"]["members"]],
+                         [("Washer Plug", 41.5)])
+        self.assertEqual({m["name"]: m["power_w"]
+                          for m in metrics["other_switches_on"]["members"]},
+                         {"Dryer Plug": 0.0, "Washer Plug": 41.5})
+        self.assertEqual(mcp.calls, ["hub_list_devices"])
+
+    def test_finds_devices_by_name_with_their_readings(self):
+        result = asyncio.run(read_current_state(
+            FakeMCP(READINGS), {"name_contains": "PLUG"}))
+        self.assertNotIn("metrics", result)
+        matches = result["name_matches"]
+        self.assertEqual([m["name"] for m in matches["members"]], ["Dryer Plug", "Washer Plug"])
+        self.assertEqual(matches["members"][0]["states"], {"switch": "on", "power": "0"})
+        by_native_name = asyncio.run(read_current_state(
+            FakeMCP(READINGS), {"name_contains": "valve"}))
+        self.assertEqual(by_native_name["name_matches"]["count"], 1)
+
     def test_bad_arguments_read_nothing(self):
         mcp = FakeMCP()
         for bad in ({}, {"metrics": []}, {"metrics": ["all"]},
-                    {"metrics": ["lights_on"], "x": 1}):
+                    {"metrics": ["lights_on"], "x": 1}, {"name_contains": " "},
+                    {"name_contains": 5}, {"metrics": [], "name_contains": "plug"}):
             with self.subTest(args=bad), self.assertRaises(OverviewUnavailable):
                 asyncio.run(read_current_state(mcp, bad))
         self.assertEqual(mcp.calls, [])
