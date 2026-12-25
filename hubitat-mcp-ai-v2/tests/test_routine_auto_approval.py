@@ -728,11 +728,11 @@ class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
 
         return GatewayHub()
 
-    async def _run(self, command_args):
+    async def _run(self, command_args, first_read=None, hub=None):
         from test_routine_action_fastpath import ScriptedAgent
-        hub = self._hub()
+        hub = hub or self._hub()
         model = ScriptedAgent([
-            tool("hub_read_devices", tool="hub_list_devices", args={"format": "summary"}),
+            first_read or tool("hub_read_devices", tool="hub_list_devices", args={"format": "summary"}),
             tool("hub_manage_devices", tool="hub_call_device_command", args=command_args),
             {"content": "Done."},
         ])
@@ -764,6 +764,22 @@ class GatewayLightApprovalTests(unittest.IsolatedAsyncioTestCase):
              "waitFor": {"attribute": "switch", "expectedValue": "on"}})
         self.assertIsNone(pending)
         self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
+
+    async def test_device_found_by_current_state_read_skips_card(self):
+        hub, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "on"},
+            first_read=tool("homebrain_current_state", metrics=["lights_on"], name_contains="bath"))
+        self.assertIsNone(pending)
+        self.assertEqual(gate.routine_auto_approval_class, "verified_light_batch")
+        self.assertEqual(sum(c[0] == "hub_call_device_command" for c in hub.calls), 1)
+
+    async def test_id_absent_from_current_state_read_still_needs_card(self):
+        hub, gate, pending = await self._run(
+            {"deviceId": "6001", "command": "on"},
+            first_read=tool("homebrain_current_state", metrics=["lights_on"],
+                            name_contains="no such device"))
+        self.assertIsNotNone(pending)
+        self.assertFalse(any(c[0] == "hub_call_device_command" for c in hub.calls))
 
     async def test_gateway_wrapped_dim_command_still_needs_card(self):
         hub, gate, pending = await self._run(
